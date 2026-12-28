@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: radio no trace printk
+
+Radio chip: no trace_printk(). It makes the kernel print a debug kernel
+warning and reserve memory when the driver loads.
+
+diff --git a/drivers/misc/mediatek-connectivity/common/common_main/linux/osal.c b/drivers/misc/mediatek-connectivity/common/common_main/linux/osal.c
+index 8d15757aa..f84a59d79 100644
+--- a/drivers/misc/mediatek-connectivity/common/common_main/linux/osal.c
++++ b/drivers/misc/mediatek-connectivity/common/common_main/linux/osal.c
+@@ -1492,7 +1492,7 @@ INT32 osal_ftrace_print(const PINT8 str, ...)
+ 		vsnprintf(tempString, DBG_LOG_STR_SIZE, str, args);
+ 		va_end(args);
+ 
+-		trace_printk("%s\n", tempString);
++		pr_debug("%s\n", tempString);
+ 	}
+ #endif
+ 	return 0;

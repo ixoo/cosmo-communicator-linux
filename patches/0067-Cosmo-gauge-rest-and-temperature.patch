@@ -1,0 +1,429 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: gauge rest and temperature
+
+mt6358-gauge: the rest of what the Gemini's gauge does: the charge read
+from a rested battery and learned from two such readings, a curve for each
+temperature, the voltage the PMIC saw at power-on as the start level, and 0
+% where the usual load empties the battery.
+
+diff --git a/drivers/power/supply/mt6358-gauge.c b/drivers/power/supply/mt6358-gauge.c
+index 0b76690f6..66cae5613 100644
+--- a/drivers/power/supply/mt6358-gauge.c
++++ b/drivers/power/supply/mt6358-gauge.c
+@@ -19,13 +19,18 @@
+  *
+  * State of charge (the vendor computes it in a closed userspace daemon, so
+  * this is our own, kept simple):
+- *  - at probe: open-circuit voltage = V - I x R (battery node
+- *    factory-internal-resistance), through the battery node's OCV table;
++ *  - at probe: the voltage that the PMIC sampled when it was switched on,
++ *    before the system loaded the battery, or else open-circuit voltage =
++ *    V - I x R (battery node factory-internal-resistance), through the
++ *    battery node's OCV table for the present temperature;
+  *  - then the counted charge moves it, against "cosmo,charge-full-
+  *    microamp-hours" (usable capacity);
+  *  - anchors: 100 % when the charger reports charge done; 0 % below
+  *    3.40 V and at most 3 % below 3.45 V (open-circuit estimate), or when
+- *    the voltage itself is below 3.45 V under a light load;
++ *    the voltage itself is below 3.45 V under a light load; the OCV after
++ *    30 minutes at rest (a held charge with the cable in);
++ *  - 0 % is shown where the battery, at its resistance and its usual load,
++ *    falls to 3.20 V, so a cold or old battery is empty earlier;
+  *  - 100 % is only shown once the charger reports done (99 % before).
+  *
+  * R follows the battery's temperature (battery node resistance-temp-table).
+@@ -41,8 +46,9 @@
+  *    restored value of the last 24 hours, (OCV from the table - V) / I.
+  *    Until the full charge is known too, only near that point: a wrong full
+  *    charge would end up in the resistance;
+- *  - learned_full_uah: the charge counted between a finished charge and an
+- *    almost empty battery (3.45 V), either way round, within 72 hours. Both
++ *  - learned_full_uah: the charge counted between two moments when it was
++ *    known, at least 40 points apart within 72 hours: at rest, after a
++ *    finished charge, almost empty (3.45 V). Both
+  *    move a quarter of the way to each result, the full charge half of the
+  *    way to the first;
+  *  - counted_charge_uah: the charge now, for a short power-off.
+@@ -51,6 +57,7 @@
+  * userspace (UPower) looks for it on the battery.
+  */
+ 
++#include <linux/bitfield.h>
+ #include <linux/iio/consumer.h>
+ #include <linux/kernel.h>
+ #include <linux/mfd/mt6397/core.h>
+@@ -74,6 +81,16 @@
+ #define MT6358_FGADC_CAR_CON0		0x0d14
+ #define MT6358_FGADC_CAR_CON1		0x0d16
+ #define MT6358_FGADC_CUR_CON0		0x0d8a
++#define MT6358_AUXADC_ADC19		0x10ae	/* voltage at power-on */
++#define MT6358_AUXADC_CON19		0x11b2
++
++#define PWRON_RDY			BIT(15)		/* AUXADC_ADC19 */
++#define PWRON_CODE			GENMASK(14, 0)
++#define PWRON_RDY_CLR			BIT(3)		/* AUXADC_CON19 */
++#define PWRON_FULL_SCALE_UV		5400000		/* 3 x 1.8 V */
++#define PWRON_MIN_UV			3000000
++#define PWRON_MAX_UV			4450000
++#define PWRON_MAX_DIFF_UV		250000	/* else it's not from this start */
+ 
+ #define FG_ON				BIT(0)		/* FGADC_CON0 */
+ #define FG_CMD_MASK			GENMASK(3, 0)	/* FGADC_CON1 */
+@@ -93,6 +110,7 @@
+ #define SOC_POLL_MS			20000
+ #define SOC_EMPTY_UV			3400000	/* vendor shutdown voltage */
+ #define SOC_LOW_UV			3450000
++#define SOC_LOW_DROP_UV			90000	/* LEARN_LOW_MAX_UA x a new battery's R */
+ #define SOC_LOW_CAP			3	/* % */
+ #define SOC_START_SAMPLES		5
+ #define R_INT_DEFAULT_UOHM		171000	/* median of the 25 C profile */
+@@ -111,6 +129,9 @@
+ #define LEARN_NEAR_PCT			10
+ #define LEARN_MIN_MC			15000
+ #define LEARN_MAX_MC			35000
++#define LEARN_REST_UA			20000
++#define LEARN_REST_UV			25000	/* a rested voltage stays put */
++#define LEARN_REST_MS			(1800 * MSEC_PER_SEC)
+ #define LEARN_PAIR_MS			(72LL * 3600 * MSEC_PER_SEC)
+ #define LEARN_PAIR_MC			10000
+ #define LEARN_LOW_MAX_UA		500000	/* "empty" under a load isn't */
+@@ -118,6 +139,15 @@
+ #define LEARN_FULL_MAX_PCT		110
+ #define RESTORE_STALE_PCT		10
+ 
++/* Where the battery is empty under its usual load, the Gemini's values */
++#define EMPTY_UV			3200000
++#define EMPTY_LOAD_START_UA		500000
++#define EMPTY_LOAD_MIN_UA		200000
++#define EMPTY_LOAD_MAX_UA		2000000
++#define EMPTY_LOAD_TAU_MS		(1800 * MSEC_PER_SEC)
++#define EMPTY_STEP_MS			(60 * MSEC_PER_SEC)
++#define EMPTY_MAX_PCT			80
++
+ /* Current headroom */
+ #define HEADROOM_FLOOR_UV		3100000
+ #define HEADROOM_MAX_UA			10000000
+@@ -181,6 +211,16 @@ struct mt6358_gauge {
+ 	s64 load_car_uah;
+ 	s64 load_ua;
+ 	bool load_on;
++	/* At rest since, for a reading of the OCV */
++	ktime_t rest_time;
++	s64 rest_car_uah;
++	int rest_uv;
++	bool resting;
++	bool rest_done;
++	/* The usual load, and where it empties the battery */
++	s64 usual_ua;
++	int empty_pct;
++	ktime_t empty_time;
+ 	s64 anchor_car_uah;		/* counter value at the anchor */
+ 	s64 anchor_rem_uah;		/* remaining charge at the anchor */
+ 	bool charger_done;
+@@ -349,9 +389,19 @@ static int mt6358_gauge_headroom_ua(int uv, s64 ua, int r_uohm)
+ 		       0, HEADROOM_MAX_UA);
+ }
+ 
++/* For the choice of the OCV table, in C */
++static int mt6358_gauge_temp_c(struct mt6358_gauge *g)
++{
++	int temp;
++
++	return thermal_zone_get_temp(g->batt_tz, &temp) ? 25 :
++	       DIV_ROUND_CLOSEST(temp, 1000);
++}
++
+ static int mt6358_gauge_ocv2pct(struct mt6358_gauge *g, int ocv_uv)
+ {
+-	int pct = power_supply_batinfo_ocv2cap(g->info, ocv_uv, 25);
++	int pct = power_supply_batinfo_ocv2cap(g->info, ocv_uv,
++					       mt6358_gauge_temp_c(g));
+ 
+ 	return clamp(pct, 0, 100);
+ }
+@@ -381,10 +431,20 @@ static s64 mt6358_gauge_rem_uah(struct mt6358_gauge *g, s64 car_uah)
+ 	return rem;
+ }
+ 
++/* Caller holds soc_lock */
++static s64 mt6358_gauge_usable_uah(struct mt6358_gauge *g, s64 rem_uah)
++{
++	/* A finished charge is full, whatever the cold keeps of it */
++	if (g->charger_done)
++		return rem_uah;
++	return max_t(s64, rem_uah - div_s64(g->full_uah * g->empty_pct, 100), 0);
++}
++
+ /* Caller holds soc_lock */
+ static int mt6358_gauge_capacity(struct mt6358_gauge *g, s64 rem_uah)
+ {
+-	int cap = (int)div64_s64(rem_uah * 100 + g->full_uah / 2, g->full_uah);
++	s64 uah = mt6358_gauge_usable_uah(g, rem_uah);
++	int cap = (int)div64_s64(uah * 100 + g->full_uah / 2, g->full_uah);
+ 
+ 	cap = clamp(cap, 0, 100);
+ 	if (cap == 100 && !g->charger_done)
+@@ -392,6 +452,28 @@ static int mt6358_gauge_capacity(struct mt6358_gauge *g, s64 rem_uah)
+ 	return cap;
+ }
+ 
++/* Follow the usual load and the point it empties. Caller holds soc_lock. */
++static void mt6358_gauge_follow_load(struct mt6358_gauge *g, s64 win_ua, s64 ms)
++{
++	s64 to = win_ua <= -LEARN_REST_UA ? -win_ua : EMPTY_LOAD_START_UA;
++	ktime_t now = ktime_get_boottime();
++	int pct;
++
++	ms = min_t(s64, ms, EMPTY_LOAD_TAU_MS);
++	g->usual_ua += div_s64((to - g->usual_ua) * ms, EMPTY_LOAD_TAU_MS);
++	g->usual_ua = clamp_t(s64, g->usual_ua, EMPTY_LOAD_MIN_UA,
++			      EMPTY_LOAD_MAX_UA);
++
++	if (ktime_ms_delta(now, g->empty_time) < EMPTY_STEP_MS)
++		return;
++	pct = mt6358_gauge_ocv2pct(g, EMPTY_UV +
++			(int)div_s64(g->usual_ua * mt6358_gauge_r_uohm(g), 1000000));
++	pct = min(pct, EMPTY_MAX_PCT);
++	/* A point at a time, so that the level doesn't jump */
++	g->empty_pct += (pct > g->empty_pct) - (pct < g->empty_pct);
++	g->empty_time = now;
++}
++
+ static bool mt6358_gauge_full_ok(struct mt6358_gauge *g, s64 uah)
+ {
+ 	return uah * 100 >= g->full_default_uah * LEARN_FULL_MIN_PCT &&
+@@ -412,9 +494,10 @@ static void mt6358_gauge_set_full(struct mt6358_gauge *g, s64 uah, s64 car_uah)
+ }
+ 
+ /*
+- * The charge in the battery is known, at one of the ends. Learn the full
+- * charge from what was counted since the other end. Returns true when it
+- * changed. Caller holds soc_lock.
++ * The charge in the battery is known. Learn the full charge from what was
++ * counted since the last such moment. Returns true when it changed. The
++ * messages are the Gemini's: "gemini battery calibrate" looks for them.
++ * Caller holds soc_lock.
+  */
+ static bool mt6358_gauge_learn_full(struct mt6358_gauge *g, s64 car_uah,
+ 				    int permille)
+@@ -425,38 +508,92 @@ static bool mt6358_gauge_learn_full(struct mt6358_gauge *g, s64 car_uah,
+ 		.car_uah = car_uah,
+ 		.permille = permille,
+ 	}, old = g->point;
+-	s64 uah, before = g->full_uah;
++	s64 uah, moved, before = g->full_uah;
++	int points;
+ 
+ 	if (thermal_zone_get_temp(g->batt_tz, &new.mc) ||
+-	    new.mc < LEARN_MIN_MC || new.mc > LEARN_MAX_MC)
++	    new.mc < LEARN_MIN_MC || new.mc > LEARN_MAX_MC) {
++		dev_dbg(g->dev, "learning: %d mC out of range\n", new.mc);
+ 		return false;
++	}
+ 	g->point = new;
+ 
+ 	if (!old.valid || abs(new.permille - old.permille) < 400 ||
+ 	    abs(new.mc - old.mc) > LEARN_PAIR_MC ||
+-	    ktime_ms_delta(new.time, old.time) > LEARN_PAIR_MS)
++	    ktime_ms_delta(new.time, old.time) > LEARN_PAIR_MS) {
++		dev_dbg(g->dev, "learning: reading at %d %%, no pair\n",
++			permille / 10);
+ 		return false;
++	}
+ 
+-	uah = div_s64((new.car_uah - old.car_uah) * 1000,
+-		      new.permille - old.permille);
++	moved = new.car_uah - old.car_uah;
++	points = (new.permille - old.permille) / 10;
++	uah = div_s64(moved * 100, points);
+ 	if (!mt6358_gauge_full_ok(g, uah)) {
+-		dev_info(g->dev, "full charge %lld uAh counted: not believed\n",
+-			 uah);
++		dev_dbg(g->dev, "learning: %lld uAh over %d points rejected\n",
++			moved, points);
+ 		return false;
+ 	}
+ 	mt6358_gauge_set_full(g, before + div_s64(uah - before,
+ 						  g->full_known ? 4 : 2), car_uah);
+-	dev_info(g->dev, "full charge %lld uAh counted, now %lld uAh\n",
+-		 uah, g->full_uah);
++	dev_info(g->dev, "full charge %lld uAh from %lld uAh over %d points\n",
++		 g->full_uah, abs(moved), points);
+ 	return g->full_uah != before;
+ }
+ 
++/*
++ * After half an hour at rest the voltage is the open-circuit voltage: the
++ * charge is known from it. A load or a charge that starts moves the voltage
++ * and ends the rest. Returns true when the full charge changed. Caller holds
++ * soc_lock.
++ */
++static bool mt6358_gauge_rest(struct mt6358_gauge *g, int uv, s64 ua, s64 car_uah)
++{
++	ktime_t now = ktime_get_boottime();
++	bool learned;
++	int pct;
++	s64 ms;
++
++	if (abs(ua) > LEARN_REST_UA || !g->resting ||
++	    abs(uv - g->rest_uv) > LEARN_REST_UV) {
++		g->resting = abs(ua) <= LEARN_REST_UA;
++		g->rest_done = false;
++		g->rest_time = now;
++		g->rest_car_uah = car_uah;
++		g->rest_uv = uv;
++		return false;
++	}
++	g->rest_uv = uv;
++
++	ms = ktime_ms_delta(now, g->rest_time);
++	/* A finished charge is a reading of its own, the better one */
++	if (g->rest_done || g->charger_done || ms < LEARN_REST_MS)
++		return false;
++	/* Rested between the readings too, in a sleep for instance */
++	if (abs(car_uah - g->rest_car_uah) * 3600000 > ms * LEARN_REST_UA) {
++		g->resting = false;
++		return false;
++	}
++	g->rest_done = true;
++
++	pct = mt6358_gauge_ocv2pct(g, mt6358_gauge_ocv_uv(uv, ua,
++						mt6358_gauge_r_uohm(g)));
++	learned = mt6358_gauge_learn_full(g, car_uah, pct * 10);
++	mt6358_gauge_anchor(g, div_s64(g->full_uah * pct, 100), car_uah, "at rest");
++	g->anchor_trusted = true;
++	return learned;
++}
++
+ /* The OCV table's voltage at a charge in per mille */
+ static int mt6358_gauge_pct2ocv(struct mt6358_gauge *g, int permille)
+ {
+-	const struct power_supply_battery_ocv_table *t = g->info->ocv_table[0];
+-	int size = g->info->ocv_table_size[0], i;
++	const struct power_supply_battery_ocv_table *t;
++	int size, i;
+ 
++	t = power_supply_find_ocv2cap_table(g->info, mt6358_gauge_temp_c(g),
++					    &size);
++	if (!t)
++		return -EINVAL;
+ 	/* From full to empty */
+ 	for (i = 1; i < size - 1 && t[i].capacity * 10 > permille; i++)
+ 		;
+@@ -482,6 +619,8 @@ static bool mt6358_gauge_learn_r(struct mt6358_gauge *g, int uv, s64 ua,
+ 		return false;
+ 	win_ua = g->win_valid ?
+ 		 div64_s64((car_uah - g->win_car_uah) * 3600000, ms) : 0;
++	if (g->win_valid)
++		mt6358_gauge_follow_load(g, win_ua, ms);
+ 
+ 	/* The first window, or one with a sleep in it, starts nothing */
+ 	if (!g->win_valid || ms > 3 * SOC_POLL_MS || -win_ua < LEARN_LOAD_UA) {
+@@ -592,8 +731,13 @@ static void mt6358_gauge_soc_update(struct mt6358_gauge *g)
+ 	}
+ 	g->charger_done = done;
+ 
+-	/* The voltage itself, in case the learned resistance is too high */
+-	low = uv < SOC_LOW_UV && ua < 0 && ua > -LEARN_LOW_MAX_UA;
++	/*
++	 * The voltage itself, in case the learned resistance is too high. In
++	 * the cold a new battery's resistance alone can explain it.
++	 */
++	low = uv < SOC_LOW_UV && ua < 0 && ua > -LEARN_LOW_MAX_UA &&
++	      mt6358_gauge_ocv_uv(uv, ua, mt6358_gauge_new_r_uohm(g)) <
++	      SOC_LOW_UV + SOC_LOW_DROP_UV;
+ 	if (low && !g->low) {
+ 		g->low = true;
+ 		pct = min(mt6358_gauge_ocv2pct(g, ocv), SOC_LOW_CAP);
+@@ -601,6 +745,7 @@ static void mt6358_gauge_soc_update(struct mt6358_gauge *g)
+ 	} else if (min(uv, ocv) > SOC_LOW_UV + 100000) {
+ 		g->low = false;
+ 	}
++	learned |= mt6358_gauge_rest(g, uv, ua, car);
+ 	learned |= mt6358_gauge_learn_r(g, uv, ua, car);
+ 
+ 	rem = mt6358_gauge_rem_uah(g, car);
+@@ -649,10 +794,36 @@ static int mt6358_gauge_cmp_int(const void *a, const void *b)
+ 	return *(const int *)a - *(const int *)b;
+ }
+ 
++/*
++ * The battery voltage that the PMIC sampled when it was switched on, before
++ * the system loaded the battery. Used once and then marked as read, as the
++ * vendor does, because a restart doesn't take a new one. With a cable in it
++ * carries the charge current. Returns 0 when there is none.
++ */
++static int mt6358_gauge_pwron_uv(struct mt6358_gauge *g, int now_uv)
++{
++	unsigned int val;
++	int uv;
++
++	if (regmap_read(g->map, MT6358_AUXADC_ADC19, &val) || !(val & PWRON_RDY))
++		return 0;
++	regmap_set_bits(g->map, MT6358_AUXADC_CON19, PWRON_RDY_CLR);
++	fsleep(1000);
++	regmap_clear_bits(g->map, MT6358_AUXADC_CON19, PWRON_RDY_CLR);
++
++	uv = ((u64)FIELD_GET(PWRON_CODE, val) * PWRON_FULL_SCALE_UV) >> 15;
++	dev_info(g->dev, "voltage at power-on: %d uV\n", uv);
++	if (uv < PWRON_MIN_UV || uv > PWRON_MAX_UV ||
++	    abs(uv - now_uv) > PWRON_MAX_DIFF_UV ||
++	    power_supply_am_i_supplied(g->psy) != 0)
++		return 0;
++	return uv;
++}
++
+ /* Start value: median open-circuit estimate of a few samples */
+ static int mt6358_gauge_soc_start(struct mt6358_gauge *g)
+ {
+-	int ocv[SOC_START_SAMPLES], uv, i, ret, pct;
++	int ocv[SOC_START_SAMPLES], uv, i, ret, pct, start, pwron;
+ 	s64 ua, car = 0;
+ 
+ 	for (i = 0; i < SOC_START_SAMPLES; i++) {
+@@ -666,12 +837,24 @@ static int mt6358_gauge_soc_start(struct mt6358_gauge *g)
+ 			msleep(20);
+ 	}
+ 	sort(ocv, SOC_START_SAMPLES, sizeof(int), mt6358_gauge_cmp_int, NULL);
+-	pct = mt6358_gauge_ocv2pct(g, ocv[SOC_START_SAMPLES / 2]);
++	start = ocv[SOC_START_SAMPLES / 2];
++	pwron = mt6358_gauge_pwron_uv(g, start);
++	if (pwron)
++		start = pwron;
++	pct = mt6358_gauge_ocv2pct(g, start);
+ 
+ 	mutex_lock(&g->soc_lock);
+ 	dev_info(g->dev, "start: OCV %d uV (V %d uV, I %lld uA, R %d uOhm)\n",
+ 		 ocv[SOC_START_SAMPLES / 2], uv, ua, mt6358_gauge_r_uohm(g));
+-	mt6358_gauge_anchor(g, div_s64(g->full_uah * pct, 100), car, "OCV table");
++	mt6358_gauge_anchor(g, div_s64(g->full_uah * pct, 100), car,
++			    pwron ? "power-on voltage" : "OCV table");
++	/* Not from under a load, so the resistance can be learned against it */
++	g->anchor_trusted = pwron;
++	/* Where the usual load empties the battery at this temperature */
++	g->empty_pct = min(mt6358_gauge_ocv2pct(g, EMPTY_UV +
++				(int)div_s64(g->usual_ua * mt6358_gauge_r_uohm(g),
++					     1000000)), EMPTY_MAX_PCT);
++	g->empty_time = ktime_get_boottime();
+ 	g->start_uah = g->anchor_rem_uah;
+ 	g->last_capacity = mt6358_gauge_capacity(g, g->anchor_rem_uah);
+ 	WRITE_ONCE(g->ready, true);
+@@ -760,7 +943,7 @@ static int mt6358_gauge_get_property(struct power_supply *psy,
+ 		if (psp == POWER_SUPPLY_PROP_CAPACITY)
+ 			val->intval = mt6358_gauge_capacity(g, rem);
+ 		else
+-			val->intval = rem;
++			val->intval = mt6358_gauge_usable_uah(g, rem);
+ 		mutex_unlock(&g->soc_lock);
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_CHARGE_FULL:
+@@ -1078,6 +1261,7 @@ static int mt6358_gauge_probe(struct platform_device *pdev)
+ 			g->info->factory_internal_resistance_uohm :
+ 			R_INT_DEFAULT_UOHM;
+ 	g->r25_uohm = g->r_int_uohm;
++	g->usual_ua = EMPTY_LOAD_START_UA;
+ 	/*
+ 	 * The full charge counts down to 3.40 V. The design value has to do the
+ 	 * same, or a new battery wouldn't show 100 % health.

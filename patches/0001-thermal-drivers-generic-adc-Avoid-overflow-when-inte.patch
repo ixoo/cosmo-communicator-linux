@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] thermal/drivers/generic-adc: Avoid overflow when
+ interpolating
+
+The temperature step between two table entries is multiplied by the
+distance from the upper entry in 32 bits. When a table's ADC values are
+far apart, 5000 * distance passes 2^31 and the result is wrong.
+
+The battery table of the Planet Computers Cosmo Communicator has entries
+up to 600000 apart. There the battery reads 15.4 C or 24.5 C depending on
+a single ADC count. Of all readings its table covers, 15 % are wrong, by
+up to 9.3 C. None of the tables in the tree is affected.
+
+Do the multiplication in 64 bits.
+
+Fixes: 9d216211fded ("thermal: generic-adc: Fix adc to temp interpolation")
+
+diff --git a/drivers/thermal/thermal-generic-adc.c b/drivers/thermal/thermal-generic-adc.c
+index c6a7a65aa..7f54fc0d6 100644
+--- a/drivers/thermal/thermal-generic-adc.c
++++ b/drivers/thermal/thermal-generic-adc.c
+@@ -9,6 +9,7 @@
+ #include <linux/iio/consumer.h>
+ #include <linux/iio/iio.h>
+ #include <linux/kernel.h>
++#include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+@@ -48,8 +49,8 @@ static int gadc_thermal_adc_to_temp(struct gadc_thermal_info *gti, int val)
+ 		temp_hi = gti->lookup_table[2 * i - 2];
+ 		temp_lo = gti->lookup_table[2 * i];
+ 
+-		temp = temp_hi + mult_frac(temp_lo - temp_hi, val - adc_hi,
+-					   adc_lo - adc_hi);
++		temp = temp_hi + div_s64((s64)(temp_lo - temp_hi) *
++					 (val - adc_hi), adc_lo - adc_hi);
+ 	}
+ 
+ 	return temp;

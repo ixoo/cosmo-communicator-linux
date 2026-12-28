@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] watchdog: mtk_wdt: Read the restart priority from the device
+ tree
+
+PSCI SYSTEM_RESET runs before this driver's restart handler. On the
+Planet Computers Cosmo Communicator (MT6771) the vendor firmware never
+returns from it and doesn't reset either. The watchdog has already been
+stopped by then, so every reboot hangs for good.
+
+Let a device tree raise the priority. The default stays the same.
+
+diff --git a/drivers/watchdog/mtk_wdt.c b/drivers/watchdog/mtk_wdt.c
+index f8602d61a..c72424f0c 100644
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -492,6 +492,7 @@ static int mtk_wdt_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	struct mtk_wdt_dev *mtk_wdt;
+ 	const struct mtk_wdt_data *wdt_data;
++	u32 priority = 128;
+ 	int err, irq;
+ 
+ 	mtk_wdt = devm_kzalloc_obj(dev, *mtk_wdt);
+@@ -530,7 +531,8 @@ static int mtk_wdt_probe(struct platform_device *pdev)
+ 
+ 	watchdog_init_timeout(&mtk_wdt->wdt_dev, timeout, dev);
+ 	watchdog_set_nowayout(&mtk_wdt->wdt_dev, nowayout);
+-	watchdog_set_restart_priority(&mtk_wdt->wdt_dev, 128);
++	device_property_read_u32(dev, "priority", &priority);
++	watchdog_set_restart_priority(&mtk_wdt->wdt_dev, priority);
+ 
+ 	watchdog_set_drvdata(&mtk_wdt->wdt_dev, mtk_wdt);
+ 

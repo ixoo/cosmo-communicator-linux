@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: fm radio sound
+
+Cosmo sound card: play the FM radio on the headphones and speakers.
+
+diff --git a/sound/soc/mediatek/mt8183/mt6771-cosmo.c b/sound/soc/mediatek/mt8183/mt6771-cosmo.c
+index 9f5dff3f1..1a21d5863 100644
+--- a/sound/soc/mediatek/mt8183/mt6771-cosmo.c
++++ b/sound/soc/mediatek/mt8183/mt6771-cosmo.c
+@@ -95,6 +95,12 @@ SND_SOC_DAILINK_DEFS(hostless_speech,
+ 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+ 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+ 
++/* FM radio: CONNSYS -> ADDA, no memory interface involved */
++SND_SOC_DAILINK_DEFS(hostless_fm,
++	DAILINK_COMP_ARRAY(COMP_CPU("Hostless FM DAI")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
+ /* BE */
+ SND_SOC_DAILINK_DEFS(primary_codec,
+ 	DAILINK_COMP_ARRAY(COMP_CPU("ADDA")),
+@@ -106,6 +112,11 @@ SND_SOC_DAILINK_DEFS(pcm2,
+ 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+ 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+ 
++SND_SOC_DAILINK_DEFS(connsys_i2s,
++	DAILINK_COMP_ARRAY(COMP_CPU("CONNSYS_I2S")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
+ #define COSMO_FE(_name, _dir, _link)					\
+ 	{								\
+ 		.name = _name,						\
+@@ -144,6 +155,15 @@ static struct snd_soc_dai_link cosmo_dai_links[] = {
+ 		.ignore_suspend = 1,
+ 		SND_SOC_DAILINK_REG(hostless_speech),
+ 	},
++	{
++		.name = "Hostless_FM",
++		.stream_name = "Hostless_FM",
++		.trigger = { SND_SOC_DPCM_TRIGGER_PRE,
++			     SND_SOC_DPCM_TRIGGER_PRE },
++		.dynamic = 1,
++		.ignore_suspend = 1,
++		SND_SOC_DAILINK_REG(hostless_fm),
++	},
+ 
+ 	/* BE */
+ 	{
+@@ -158,6 +178,13 @@ static struct snd_soc_dai_link cosmo_dai_links[] = {
+ 		.ignore_suspend = 1,
+ 		SND_SOC_DAILINK_REG(pcm2),
+ 	},
++	{
++		.name = "CONNSYS_I2S",
++		.no_pcm = 1,
++		.capture_only = 1,
++		.ignore_suspend = 1,
++		SND_SOC_DAILINK_REG(connsys_i2s),
++	},
+ };
+ 
+ static const struct snd_soc_dapm_widget cosmo_dapm_widgets[] = {
+@@ -181,11 +208,14 @@ static const struct snd_soc_dapm_widget cosmo_dapm_widgets[] = {
+ 	 */
+ 	SND_SOC_DAPM_SINK("Modem Out"),
+ 	SND_SOC_DAPM_SIGGEN("Modem In"),
++	/* The FM receiver on the far side of the CONNSYS I2S, likewise */
++	SND_SOC_DAPM_SIGGEN("FM Receiver"),
+ };
+ 
+ static const struct snd_soc_dapm_route cosmo_dapm_routes[] = {
+ 	{ "Modem Out", NULL, "AFE_TO_MD1" },
+ 	{ "MD1_TO_AFE", NULL, "Modem In" },
++	{ "CONNSYS", NULL, "FM Receiver" },
+ 	{ "Earpiece", NULL, "Receiver" },
+ 	{ "AIN2", NULL, "Secondary Mic" },
+ };

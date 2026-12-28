@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: panels
+
+Cosmo panels: of_drm_get_panel_orientation() is now
+drm_of_get_panel_orientation().
+
+diff --git a/drivers/gpu/drm/panel/panel-cosmo-nt36672.c b/drivers/gpu/drm/panel/panel-cosmo-nt36672.c
+index 436d7ec1c..99f96ddca 100644
+--- a/drivers/gpu/drm/panel/panel-cosmo-nt36672.c
++++ b/drivers/gpu/drm/panel/panel-cosmo-nt36672.c
+@@ -38,6 +38,7 @@
+ #include <drm/drm_connector.h>
+ #include <drm/drm_mipi_dsi.h>
+ #include <drm/drm_modes.h>
++#include <drm/drm_of.h>
+ #include <drm/drm_panel.h>
+ #include <drm/drm_probe_helper.h>
+ 
+@@ -458,7 +459,7 @@ static int cosmo_panel_probe(struct mipi_dsi_device *dsi)
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+ 				     "no reset gpio\n");
+ 
+-	ret = of_drm_get_panel_orientation(dev->of_node, &ctx->orientation);
++	ret = drm_of_get_panel_orientation(dev->of_node, &ctx->orientation);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "bad rotation property\n");
+ 
+diff --git a/drivers/gpu/drm/panel/panel-cosmo-ssd2092.c b/drivers/gpu/drm/panel/panel-cosmo-ssd2092.c
+index 361aaaa9b..468566baa 100644
+--- a/drivers/gpu/drm/panel/panel-cosmo-ssd2092.c
++++ b/drivers/gpu/drm/panel/panel-cosmo-ssd2092.c
+@@ -54,6 +54,7 @@
+ #include <drm/drm_connector.h>
+ #include <drm/drm_mipi_dsi.h>
+ #include <drm/drm_modes.h>
++#include <drm/drm_of.h>
+ #include <drm/drm_panel.h>
+ #include <drm/drm_probe_helper.h>
+ 
+@@ -492,7 +493,7 @@ static int cosmo_panel_probe(struct mipi_dsi_device *dsi)
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+ 				     "no reset gpio\n");
+ 
+-	ret = of_drm_get_panel_orientation(dev->of_node, &ctx->orientation);
++	ret = drm_of_get_panel_orientation(dev->of_node, &ctx->orientation);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "bad rotation property\n");
+ 

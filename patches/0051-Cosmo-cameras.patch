@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: cameras
+
+Cosmo cameras: set_fmt and get_selection get the client info since 7.4.
+
+diff --git a/drivers/media/i2c/gc5035.c b/drivers/media/i2c/gc5035.c
+index 27eac9cf6..748d2cda8 100644
+--- a/drivers/media/i2c/gc5035.c
++++ b/drivers/media/i2c/gc5035.c
+@@ -1252,6 +1252,7 @@ static int gc5035_set_otp_config(struct gc5035 *gc5035)
+ }
+ 
+ static int gc5035_set_fmt(struct v4l2_subdev *sd,
++			  const struct v4l2_subdev_client_info *ci,
+ 			  struct v4l2_subdev_state *state,
+ 			  struct v4l2_subdev_format *fmt)
+ {
+@@ -1501,7 +1502,7 @@ static int gc5035_init_state(struct v4l2_subdev *subdev,
+ 		}
+ 	};
+ 
+-	gc5035_set_fmt(subdev, state, &fmt);
++	gc5035_set_fmt(subdev, NULL, state, &fmt);
+ 
+ 	return 0;
+ }
+@@ -1524,6 +1525,7 @@ static const struct v4l2_subdev_video_ops gc5035_video_ops = {
+  * documented, so CROP is not reported for it.
+  */
+ static int gc5035_get_selection(struct v4l2_subdev *sd,
++				const struct v4l2_subdev_client_info *ci,
+ 				struct v4l2_subdev_state *sd_state,
+ 				struct v4l2_subdev_selection *sel)
+ {
+diff --git a/drivers/media/platform/mediatek/camsv/mtk_camsv_video.c b/drivers/media/platform/mediatek/camsv/mtk_camsv_video.c
+index 9ef398686..2b415fec6 100644
+--- a/drivers/media/platform/mediatek/camsv/mtk_camsv_video.c
++++ b/drivers/media/platform/mediatek/camsv/mtk_camsv_video.c
+@@ -502,6 +502,7 @@ static int mtk_cam_enum_mbus_code(struct v4l2_subdev *sd,
+ }
+ 
+ static int mtk_cam_set_fmt(struct v4l2_subdev *sd,
++			   const struct v4l2_subdev_client_info *ci,
+ 			   struct v4l2_subdev_state *sd_state,
+ 			   struct v4l2_subdev_format *fmt)
+ {
+diff --git a/drivers/media/platform/mediatek/seninf/mtk_seninf.c b/drivers/media/platform/mediatek/seninf/mtk_seninf.c
+index 8ee892445..c452a6d4f 100644
+--- a/drivers/media/platform/mediatek/seninf/mtk_seninf.c
++++ b/drivers/media/platform/mediatek/seninf/mtk_seninf.c
+@@ -540,6 +540,7 @@ static int seninf_get_fmt(struct v4l2_subdev *sd,
+ 			  struct v4l2_subdev_format *fmt);
+ 
+ static int seninf_set_fmt(struct v4l2_subdev *sd,
++			  const struct v4l2_subdev_client_info *ci,
+ 			  struct v4l2_subdev_state *state,
+ 			  struct v4l2_subdev_format *fmt)
+ {

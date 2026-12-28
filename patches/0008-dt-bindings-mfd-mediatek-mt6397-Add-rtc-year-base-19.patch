@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] dt-bindings: mfd: mediatek,mt6397: Add rtc-year-base-1968
+
+MediaTek's own kernels and boot loaders store the year in this clock as
+years since 1968, Linux as years since 1900. On a device that keeps both,
+each reads the other's date 68 years off.
+
+start-year cannot express it: with this driver's range it shifts dates by
+128 years, not 68.
+
+Add a property that says the clock is shared this way.
+
+diff --git a/Documentation/devicetree/bindings/mfd/mediatek,mt6397.yaml b/Documentation/devicetree/bindings/mfd/mediatek,mt6397.yaml
+index 055625362..fc8f78383 100644
+--- a/Documentation/devicetree/bindings/mfd/mediatek,mt6397.yaml
++++ b/Documentation/devicetree/bindings/mfd/mediatek,mt6397.yaml
+@@ -84,6 +84,13 @@ properties:
+ 
+       start-year: true
+ 
++      mediatek,rtc-year-base-1968:
++        type: boolean
++        description:
++          The boot loader or another operating system on the device stores the
++          year as years since 1968, as MediaTek's own kernels do. Linux
++          otherwise counts from 1900.
++
+       nvmem-layout:
+         $ref: /schemas/nvmem/layouts/nvmem-layout.yaml
+         description:

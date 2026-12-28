@@ -1,0 +1,991 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atzero <atzandrew@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] sound: Cosmo sound card, codec and amplifiers
+
+From cosmo-linux618 (https://github.com/atzandrew/cosmo-linux618, commit 9061f5583d51), merged onto Linux 7.4.
+
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index ba59dabee..a38941af4 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2892,6 +2892,14 @@ config SND_SOC_MT6359
+ 	  Enable support for the platform which uses MT6359 as
+ 	  external codec device.
+ 
++config SND_SOC_MT6358_ACCDET
++	tristate "MediaTek MT6358 ACCDET driver"
++	depends on MTK_PMIC_WRAP
++	help
++	  Headset plug detection with the MT6358 PMIC ACCDET block, using the
++	  PMIC-internal EINT0 input (Cosmo Communicator). Register sequence from
++	  the vendor 4.4 accdet driver (drivers/misc/mediatek/accdet/mt6771).
++
+ config SND_SOC_MT6359_ACCDET
+ 	tristate "MediaTek MT6359 ACCDET driver"
+ 	depends on MTK_PMIC_WRAP
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 3826f9e4f..c90072776 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -195,6 +195,7 @@ snd-soc-mt6351-y := mt6351.o
+ snd-soc-mt6357-y := mt6357.o
+ snd-soc-mt6358-y := mt6358.o
+ snd-soc-mt6359-y := mt6359.o
++snd-soc-mt6358-accdet-y := mt6358-accdet.o
+ snd-soc-mt6359-accdet-y := mt6359-accdet.o
+ snd-soc-mt6660-y := mt6660.o
+ snd-soc-nau8315-y := nau8315.o
+@@ -638,6 +639,7 @@ obj-$(CONFIG_SND_SOC_MT6351)	+= snd-soc-mt6351.o
+ obj-$(CONFIG_SND_SOC_MT6357)	+= snd-soc-mt6357.o
+ obj-$(CONFIG_SND_SOC_MT6358)	+= snd-soc-mt6358.o
+ obj-$(CONFIG_SND_SOC_MT6359)	+= snd-soc-mt6359.o
++obj-$(CONFIG_SND_SOC_MT6358_ACCDET) += snd-soc-mt6358-accdet.o
+ obj-$(CONFIG_SND_SOC_MT6359_ACCDET) += mt6359-accdet.o
+ obj-$(CONFIG_SND_SOC_MT6660)	+= snd-soc-mt6660.o
+ obj-$(CONFIG_SND_SOC_NAU8315)   += snd-soc-nau8315.o
+diff --git a/sound/soc/codecs/mt6358-accdet.c b/sound/soc/codecs/mt6358-accdet.c
+new file mode 100644
+index 000000000..554b6b191
+--- /dev/null
++++ b/sound/soc/codecs/mt6358-accdet.c
+@@ -0,0 +1,482 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * MT6358 ACCDET: headset plug detection on the PMIC-internal EINT0 input.
++ *
++ * Planet Computers Cosmo Communicator. The register sequence follows the
++ * vendor 4.4 driver drivers/misc/mediatek/accdet/mt6771/accdet.c as built
++ * for this device (CONFIG_ACCDET_EINT_IRQ + CONFIG_ACCDET_SUPPORT_EINT0,
++ * SW mode, level-low EINT, dtbo fragment@13 values). Mainline has only the
++ * MT6359 ACCDET, whose register map differs.
++ *
++ * EINT0 reports plug-in/plug-out. On plug-in the ACCDET unit is enabled
++ * (as the vendor driver does): it connects MICBIAS1 to the headset mic and
++ * its comparator state tells a headset (AB = 01) from headphones (AB = 00).
++ * With headphones only, the unit is switched off again after 6 s (vendor
++ * micbias_timer). Headset buttons are not handled yet.
++ */
++
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/mfd/mt6397/core.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++#include <sound/jack.h>
++#include <sound/soc.h>
++
++#include "mt6358-accdet.h"
++
++/* Registers (vendor reg_accdet.h) */
++#define AUD_TOP_RST_CON0	0x2220
++#define AUDENC_ANA_CON6		0x2394
++#define AUDENC_ANA_CON10	0x239c
++#define AUDENC_ANA_CON11	0x239e
++#define ACCDET_CON01		0x250a	/* ACCDET_CTRL */
++#define ACCDET_CON02		0x250c	/* STATE_SWCTRL */
++#define ACCDET_CON03		0x250e	/* PWM_WIDTH */
++#define ACCDET_CON04		0x2510	/* PWM_THRESH */
++#define ACCDET_CON05		0x2512	/* EN_DELAY_NUM */
++#define ACCDET_CON06		0x2514	/* DEBOUNCE0 */
++#define ACCDET_CON07		0x2516	/* DEBOUNCE1 */
++#define ACCDET_CON09		0x251a	/* DEBOUNCE3 */
++#define ACCDET_CON10		0x251c	/* DEBOUNCE4 (auxadc) */
++#define ACCDET_CON12		0x2520	/* IRQ_STATUS */
++#define ACCDET_CON13		0x2522	/* SW_CONTROL */
++#define ACCDET_CON14		0x2524	/* STATE_RG (RO) */
++#define ACCDET_CON15		0x2526	/* EINT0_CONTROL */
++#define ACCDET_CON24		0x2538	/* HW_SET */
++
++#define RG_ACCDET_RST			BIT(1)
++#define RG_FSTDSCHRG_BITS		(BIT(5) | BIT(6))
++#define RG_AUD_MICBIAS1_LOWP_EN		BIT(2)
++#define ANA_CON10_KEEP			0xff8e
++#define ANA_CON11_MODE1			0x0807	/* ACC mode + EINT config ACCDET */
++#define ANA_CON11_KEEP			0xff7f
++
++#define ACCDET_EN			BIT(0)
++#define ACCDET_SEQ_INIT			BIT(1)
++#define ACCDET_EINT0_EN			BIT(2)
++
++#define ACCDET_SWCTRL_EN		0x0007	/* CMP, VTH, MICBIAS PWM enable */
++#define ACCDET_EINT0_PWM_EN		BIT(3)
++#define ACCDET_PWM_IDLE			(0x07 << 8)
++#define ACCDET_EINT0_PWM_IDLE		BIT(11)
++
++#define ACCDET_IRQ			BIT(0)
++#define ACCDET_EINT0_IRQ		BIT(2)
++#define ACCDET_IRQ_CLR			BIT(8)
++#define ACCDET_EINT0_IRQ_CLR		BIT(10)
++#define ACCDET_EINT_IRQ_CLR		(0x03 << 10)
++#define ACCDET_EINT0_IRQ_POL		BIT(14)
++
++#define ACCDET_STATE_MEM_SHIFT		6
++#define ACCDET_STATE_AB_MASK		0x03
++#define ACCDET_STATE_AB_00		0x00	/* headphones (3-pole) */
++#define ACCDET_STATE_AB_01		0x01	/* headset with mic */
++#define ACCDET_STATE_AB_11		0x03	/* open */
++
++#define ACCDET_EINT0_DEB_MASK		(0x0f << 3)
++#define ACCDET_EINT0_DEB_IN_256		(0x0e << 3)
++#define ACCDET_EINT0_DEB_OUT_012	(0x01 << 3)
++#define ACCDET_EINT0_PWM_MASK		(0x1f << 8)
++#define ACCDET_EINT0_PWM_THRSH		(0x06 << 8)
++#define ACCDET_EINT0_PWM_WIDTH		(0x02 << 12)
++
++#define ACCDET_HWMODE_SEL		BIT(2)
++#define ACCDET_FAST_DISCHARGE		BIT(4)
++
++/* dtbo fragment@13 headset-mode-setting <0x500 0x500 1 0x1f0 0x800 0x800 0x20 0x44> */
++#define PWM_WIDTH	0x500
++#define PWM_THRESH	0x500
++#define FALL_DELAY	1
++#define RISE_DELAY	0x1f0
++#define DEBOUNCE0	0x800
++#define DEBOUNCE1	0x800
++#define DEBOUNCE3	0x20
++#define DEBOUNCE4	0x44
++#define BUTTON_DEBOUNCE	(DEBOUNCE0 >> 1)	/* s_button_press_debounce */
++#define MICBIAS_VOL	6	/* accdet-mic-vol: 2.6 V */
++#define MICBIAS_OFF_MS	6000	/* MICBIAS_DISABLE_TIMER */
++
++struct mt6358_accdet {
++	struct device *dev;
++	struct regmap *regmap;
++	struct snd_soc_jack *jack;
++	struct mutex lock;
++	struct delayed_work micbias_work;
++	bool plugged;
++	bool unit_on;
++	int jack_type;		/* 0, SND_JACK_HEADPHONE or SND_JACK_HEADSET */
++	int eint_irq;
++	int accdet_irq;
++};
++
++static void mt6358_accdet_set_debounce(struct mt6358_accdet *priv)
++{
++	regmap_write(priv->regmap, ACCDET_CON06, DEBOUNCE0);
++	regmap_write(priv->regmap, ACCDET_CON07, DEBOUNCE1);
++	regmap_write(priv->regmap, ACCDET_CON09, DEBOUNCE3);
++	regmap_write(priv->regmap, ACCDET_CON10, DEBOUNCE4);
++}
++
++/* vendor accdet_init(): sequence init pulse + debounce times */
++static void mt6358_accdet_seq_init(struct mt6358_accdet *priv)
++{
++	regmap_update_bits(priv->regmap, ACCDET_CON01, ACCDET_SEQ_INIT,
++			   ACCDET_SEQ_INIT);
++	mdelay(2);
++	regmap_update_bits(priv->regmap, ACCDET_CON01, ACCDET_SEQ_INIT, 0);
++	mdelay(1);
++	mt6358_accdet_set_debounce(priv);
++}
++
++/* accdet_init() + accdet_init_once(0/1) + accdet_eint_high_level_support() */
++static void mt6358_accdet_init_hw(struct mt6358_accdet *priv)
++{
++	struct regmap *map = priv->regmap;
++
++	/* Reset the ACCDET block first, so every value below survives. */
++	regmap_update_bits(map, AUD_TOP_RST_CON0, RG_ACCDET_RST, RG_ACCDET_RST);
++	regmap_update_bits(map, AUD_TOP_RST_CON0, RG_ACCDET_RST, 0);
++
++	/* Stock leaves the SW control register at 0 (Gemian idle dump). */
++	regmap_write(map, ACCDET_CON13, 0);
++
++	/* PWM frequency, duty, rise/fall delay */
++	regmap_write(map, ACCDET_CON04, PWM_THRESH - 1);
++	regmap_write(map, ACCDET_CON03, PWM_WIDTH - 1);
++	regmap_write(map, ACCDET_CON05, FALL_DELAY << 15 | RISE_DELAY);
++
++	/* SW mode, digital fast discharge; analog fast discharge (level low) */
++	regmap_update_bits(map, ACCDET_CON24,
++			   ACCDET_HWMODE_SEL | ACCDET_FAST_DISCHARGE,
++			   ACCDET_FAST_DISCHARGE);
++	regmap_update_bits(map, AUDENC_ANA_CON6, RG_FSTDSCHRG_BITS,
++			   RG_FSTDSCHRG_BITS);
++
++	mt6358_accdet_seq_init(priv);
++
++	/* Analog: MICBIAS1 voltage + low-power (not powered), ACC mode 1 */
++	regmap_update_bits(map, AUDENC_ANA_CON10,
++			   (~ANA_CON10_KEEP & 0xffff) | RG_AUD_MICBIAS1_LOWP_EN,
++			   MICBIAS_VOL << 4 | RG_AUD_MICBIAS1_LOWP_EN);
++	regmap_update_bits(map, AUDENC_ANA_CON11,
++			   (~ANA_CON11_KEEP & 0xffff) | ANA_CON11_MODE1,
++			   ANA_CON11_MODE1);
++
++	/* EINT0 PWM, enable EINT0 */
++	regmap_update_bits(map, ACCDET_CON15, ACCDET_EINT0_PWM_MASK,
++			   ACCDET_EINT0_PWM_THRSH);
++	regmap_update_bits(map, ACCDET_CON15, ACCDET_EINT0_PWM_WIDTH,
++			   ACCDET_EINT0_PWM_WIDTH);
++	regmap_update_bits(map, ACCDET_CON02,
++			   ACCDET_EINT0_PWM_EN | ACCDET_EINT0_PWM_IDLE,
++			   ACCDET_EINT0_PWM_EN | ACCDET_EINT0_PWM_IDLE);
++	regmap_update_bits(map, ACCDET_CON01, ACCDET_EINT0_EN, ACCDET_EINT0_EN);
++
++	/* Level-low EINT: wait for plug-in, 256 ms debounce */
++	regmap_update_bits(map, ACCDET_CON12, ACCDET_EINT0_IRQ_POL, 0);
++	regmap_update_bits(map, ACCDET_CON15, ACCDET_EINT0_DEB_MASK,
++			   ACCDET_EINT0_DEB_IN_256);
++
++	priv->plugged = false;
++	priv->unit_on = false;
++	priv->jack_type = 0;
++}
++
++/* vendor plug-in: accdet_init(), PWM idle on, enable_accdet(EINT0_PWM_IDLE) */
++static void mt6358_accdet_unit_enable(struct mt6358_accdet *priv)
++{
++	struct regmap *map = priv->regmap;
++
++	mt6358_accdet_seq_init(priv);
++	regmap_update_bits(map, ACCDET_CON02, ACCDET_PWM_IDLE, ACCDET_PWM_IDLE);
++	regmap_update_bits(map, AUDENC_ANA_CON10, RG_AUD_MICBIAS1_LOWP_EN,
++			   RG_AUD_MICBIAS1_LOWP_EN);
++	regmap_update_bits(map, ACCDET_CON02,
++			   ACCDET_EINT0_PWM_IDLE | ACCDET_SWCTRL_EN,
++			   ACCDET_EINT0_PWM_IDLE | ACCDET_SWCTRL_EN);
++	regmap_update_bits(map, ACCDET_CON01, ACCDET_EN, ACCDET_EN);
++	priv->unit_on = true;
++}
++
++/* vendor disable_accdet() */
++static void mt6358_accdet_unit_disable(struct mt6358_accdet *priv)
++{
++	struct regmap *map = priv->regmap;
++	unsigned int val;
++
++	regmap_update_bits(map, ACCDET_CON12, ACCDET_IRQ_CLR, ACCDET_IRQ_CLR);
++	udelay(200);
++	if (regmap_read_poll_timeout(map, ACCDET_CON12, val,
++				     !(val & ACCDET_IRQ), 100, 20000))
++		dev_warn(priv->dev, "ACCDET IRQ did not clear (0x%x)\n", val);
++	regmap_update_bits(map, ACCDET_CON12, ACCDET_IRQ_CLR, 0);
++	regmap_update_bits(map, ACCDET_CON01, ACCDET_EN, 0);
++	regmap_update_bits(map, ACCDET_CON02, ACCDET_SWCTRL_EN, 0);
++	priv->unit_on = false;
++}
++
++static void mt6358_accdet_report(struct mt6358_accdet *priv)
++{
++	if (priv->jack)
++		snd_soc_jack_report(priv->jack, priv->jack_type,
++				    SND_JACK_HEADSET);
++}
++
++/* Headphones only: the vendor driver turns the unit off after 6 s. */
++static void mt6358_accdet_micbias_work(struct work_struct *work)
++{
++	struct mt6358_accdet *priv = container_of(to_delayed_work(work),
++						  struct mt6358_accdet,
++						  micbias_work);
++
++	mutex_lock(&priv->lock);
++	if (priv->plugged && priv->unit_on &&
++	    priv->jack_type != SND_JACK_HEADSET) {
++		mt6358_accdet_unit_disable(priv);
++		dev_info(priv->dev, "headphones (no mic): ACCDET unit off\n");
++	}
++	mutex_unlock(&priv->lock);
++}
++
++/* accdet_irq_handler() EINT0 branch + accdet_eint_func() + eint work */
++static irqreturn_t mt6358_accdet_eint0_irq(int irq, void *data)
++{
++	struct mt6358_accdet *priv = data;
++	struct regmap *map = priv->regmap;
++	unsigned int val;
++	int ret;
++
++	mutex_lock(&priv->lock);
++
++	regmap_read(map, ACCDET_CON12, &val);
++	if (!(val & ACCDET_EINT0_IRQ)) {
++		mutex_unlock(&priv->lock);
++		return IRQ_NONE;
++	}
++
++	/* Level low: plugged waits for high (unplug), unplugged for low. */
++	regmap_update_bits(map, ACCDET_CON12, ACCDET_EINT0_IRQ_POL,
++			   priv->plugged ? 0 : ACCDET_EINT0_IRQ_POL);
++
++	regmap_update_bits(map, ACCDET_CON12, ACCDET_EINT0_IRQ_CLR,
++			   ACCDET_EINT0_IRQ_CLR);
++	ret = regmap_read_poll_timeout(map, ACCDET_CON12, val,
++				       !(val & ACCDET_EINT0_IRQ), 10, 5000);
++	if (ret)
++		dev_warn(priv->dev, "EINT0 status did not clear (0x%x)\n", val);
++	regmap_update_bits(map, ACCDET_CON12, ACCDET_EINT0_IRQ_CLR, 0);
++
++	if (priv->plugged) {
++		/* plug-out: 256 ms debounce for the next plug-in */
++		regmap_update_bits(map, ACCDET_CON15, ACCDET_EINT0_DEB_MASK,
++				   ACCDET_EINT0_DEB_IN_256);
++		regmap_write(map, ACCDET_CON09, DEBOUNCE3);
++		priv->plugged = false;
++		cancel_delayed_work(&priv->micbias_work);
++
++		regmap_update_bits(map, ACCDET_CON02, ACCDET_PWM_IDLE, 0);
++		if (priv->unit_on)
++			mt6358_accdet_unit_disable(priv);
++		regmap_update_bits(map, ACCDET_CON12, ACCDET_EINT_IRQ_CLR, 0);
++		priv->jack_type = 0;
++	} else {
++		/* plug-in: 0.12 ms debounce for the plug-out */
++		regmap_update_bits(map, ACCDET_CON15, ACCDET_EINT0_DEB_MASK,
++				   ACCDET_EINT0_DEB_OUT_012);
++		priv->plugged = true;
++		/* headphones until the ACCDET unit says headset */
++		priv->jack_type = SND_JACK_HEADPHONE;
++		mt6358_accdet_unit_enable(priv);
++		schedule_delayed_work(&priv->micbias_work,
++				      msecs_to_jiffies(MICBIAS_OFF_MS));
++	}
++
++	dev_info(priv->dev, "jack %s\n", priv->plugged ? "plugged" : "unplugged");
++	mt6358_accdet_report(priv);
++
++	mutex_unlock(&priv->lock);
++	return IRQ_HANDLED;
++}
++
++/* accdet_irq_handler() ACCDET branch + check_cable_type() (no buttons) */
++static irqreturn_t mt6358_accdet_irq(int irq, void *data)
++{
++	struct mt6358_accdet *priv = data;
++	struct regmap *map = priv->regmap;
++	unsigned int val, state;
++
++	mutex_lock(&priv->lock);
++
++	regmap_read(map, ACCDET_CON12, &val);
++	if (!(val & ACCDET_IRQ)) {
++		mutex_unlock(&priv->lock);
++		return IRQ_NONE;
++	}
++
++	regmap_update_bits(map, ACCDET_CON12, ACCDET_IRQ_CLR, ACCDET_IRQ_CLR);
++	regmap_read(map, ACCDET_CON14, &val);
++	state = (val >> ACCDET_STATE_MEM_SHIFT) & ACCDET_STATE_AB_MASK;
++	if (regmap_read_poll_timeout(map, ACCDET_CON12, val,
++				     !(val & ACCDET_IRQ), 10, 5000))
++		dev_warn(priv->dev, "ACCDET IRQ did not clear (0x%x)\n", val);
++	regmap_update_bits(map, ACCDET_CON12, ACCDET_IRQ_CLR, 0);
++
++	dev_dbg(priv->dev, "ACCDET state AB=%u\n", state);
++
++	if (priv->plugged && priv->unit_on && state == ACCDET_STATE_AB_01 &&
++	    priv->jack_type != SND_JACK_HEADSET) {
++		/* headset: ABC=110 debounce x30, button debounce (vendor) */
++		regmap_write(map, ACCDET_CON09, DEBOUNCE3 * 30);
++		regmap_write(map, ACCDET_CON06, BUTTON_DEBOUNCE);
++		priv->jack_type = SND_JACK_HEADSET;
++		dev_info(priv->dev, "headset with mic\n");
++		mt6358_accdet_report(priv);
++	}
++
++	mutex_unlock(&priv->lock);
++	return IRQ_HANDLED;
++}
++
++int mt6358_accdet_enable_jack_detect(struct snd_soc_component *component,
++				     struct snd_soc_jack *jack)
++{
++	struct mt6358_accdet *priv = snd_soc_component_get_drvdata(component);
++
++	mutex_lock(&priv->lock);
++	priv->jack = jack;
++	mt6358_accdet_report(priv);
++	mutex_unlock(&priv->lock);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mt6358_accdet_enable_jack_detect);
++
++static const struct snd_soc_component_driver mt6358_accdet_component = {
++	.name = "mt6358-accdet",
++};
++
++static int mt6358_accdet_probe(struct platform_device *pdev)
++{
++	struct mt6397_chip *mt6397 = dev_get_drvdata(pdev->dev.parent);
++	struct mt6358_accdet *priv;
++	int ret;
++
++	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	priv->dev = &pdev->dev;
++	priv->regmap = mt6397->regmap;
++	mutex_init(&priv->lock);
++	INIT_DELAYED_WORK(&priv->micbias_work, mt6358_accdet_micbias_work);
++	platform_set_drvdata(pdev, priv);
++
++	priv->accdet_irq = platform_get_irq_byname(pdev, "accdet_irq");
++	if (priv->accdet_irq < 0)
++		return priv->accdet_irq;
++	priv->eint_irq = platform_get_irq_byname(pdev, "accdet_eint0");
++	if (priv->eint_irq < 0)
++		return priv->eint_irq;
++
++	mt6358_accdet_init_hw(priv);
++
++	ret = devm_snd_soc_register_component(&pdev->dev,
++					      &mt6358_accdet_component,
++					      NULL, 0);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				     "failed to register component\n");
++
++	ret = devm_request_threaded_irq(&pdev->dev, priv->accdet_irq, NULL,
++					mt6358_accdet_irq,
++					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
++					"ACCDET", priv);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				     "failed to request ACCDET irq\n");
++
++	ret = devm_request_threaded_irq(&pdev->dev, priv->eint_irq, NULL,
++					mt6358_accdet_eint0_irq,
++					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
++					"ACCDET_EINT0", priv);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret,
++				     "failed to request EINT0 irq\n");
++
++	return 0;
++}
++
++static void mt6358_accdet_remove(struct platform_device *pdev)
++{
++	struct mt6358_accdet *priv = platform_get_drvdata(pdev);
++
++	disable_irq(priv->eint_irq);
++	disable_irq(priv->accdet_irq);
++	cancel_delayed_work_sync(&priv->micbias_work);
++}
++
++/*
++ * Not a wake source: mt6358-irq leaves enabled sub-IRQs able to wake deep
++ * sleep, so both IRQs are masked over suspend. A plug change during sleep
++ * is level-pending and is handled once the IRQs are enabled again.
++ */
++static int mt6358_accdet_suspend(struct device *dev)
++{
++	struct mt6358_accdet *priv = dev_get_drvdata(dev);
++
++	disable_irq(priv->eint_irq);
++	disable_irq(priv->accdet_irq);
++	return 0;
++}
++
++/*
++ * If a deep sleep lost the ACCDET setup, set it up again (plug state
++ * starts over from "unplugged"; a plugged jack then raises EINT0 again).
++ */
++static int mt6358_accdet_resume(struct device *dev)
++{
++	struct mt6358_accdet *priv = dev_get_drvdata(dev);
++	unsigned int val;
++
++	regmap_read(priv->regmap, ACCDET_CON01, &val);
++	if (!(val & ACCDET_EINT0_EN)) {
++		dev_info(dev, "ACCDET setup lost in sleep, re-init\n");
++		mutex_lock(&priv->lock);
++		cancel_delayed_work(&priv->micbias_work);
++		mt6358_accdet_init_hw(priv);
++		mt6358_accdet_report(priv);
++		mutex_unlock(&priv->lock);
++	}
++
++	enable_irq(priv->accdet_irq);
++	enable_irq(priv->eint_irq);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(mt6358_accdet_pm, mt6358_accdet_suspend,
++				mt6358_accdet_resume);
++
++static const struct of_device_id mt6358_accdet_of_match[] = {
++	{ .compatible = "mediatek,mt6358-accdet" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6358_accdet_of_match);
++
++static struct platform_driver mt6358_accdet_driver = {
++	.driver = {
++		.name = "mt6358-accdet",
++		.of_match_table = mt6358_accdet_of_match,
++		.pm = pm_sleep_ptr(&mt6358_accdet_pm),
++	},
++	.probe = mt6358_accdet_probe,
++	.remove = mt6358_accdet_remove,
++};
++module_platform_driver(mt6358_accdet_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6358 ACCDET headset plug detection");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/codecs/mt6358-accdet.h b/sound/soc/codecs/mt6358-accdet.h
+new file mode 100644
+index 000000000..f18aacbc9
+--- /dev/null
++++ b/sound/soc/codecs/mt6358-accdet.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * MT6358 ACCDET (headset plug detection), Cosmo Communicator.
++ */
++
++#ifndef _MT6358_ACCDET_H_
++#define _MT6358_ACCDET_H_
++
++#include <sound/soc.h>
++#include <sound/jack.h>
++
++int mt6358_accdet_enable_jack_detect(struct snd_soc_component *component,
++				     struct snd_soc_jack *jack);
++
++#endif
+diff --git a/sound/soc/codecs/mt6358.c b/sound/soc/codecs/mt6358.c
+index 42b131dc5..71ed2e075 100644
+--- a/sound/soc/codecs/mt6358.c
++++ b/sound/soc/codecs/mt6358.c
+@@ -316,6 +316,41 @@ static void headset_volume_ramp(struct mt6358_priv *priv, int from, int to)
+ 	}
+ }
+ 
++/*
++ * The HP and lineout gains ramp down to -10 dB (register 0x12) when the path
++ * powers down and back up to priv->ana_gain at power-up, so the register read
++ * by snd_soc_get_volsw() shows the powered-down value while idle. Report the
++ * stored setting instead, so mixers and alsactl store/restore keep the user's
++ * gain across idle and reboots (Cosmo: stock runs the HP buffers that feed the
++ * speaker amps at -2 dB; an idle alsactl store saved -10 dB).
++ */
++static int mt6358_get_volsw(struct snd_kcontrol *kcontrol,
++			    struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component =
++			snd_soc_kcontrol_component(kcontrol);
++	struct mt6358_priv *priv = snd_soc_component_get_drvdata(component);
++	struct soc_mixer_control *mc =
++			(struct soc_mixer_control *)kcontrol->private_value;
++
++	switch (mc->reg) {
++	case MT6358_ZCD_CON2:
++		ucontrol->value.integer.value[0] =
++			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTL];
++		ucontrol->value.integer.value[1] =
++			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTR];
++		return 0;
++	case MT6358_ZCD_CON1:
++		ucontrol->value.integer.value[0] =
++			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTL];
++		ucontrol->value.integer.value[1] =
++			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTR];
++		return 0;
++	default:
++		return snd_soc_get_volsw(kcontrol, ucontrol);
++	}
++}
++
+ static int mt6358_put_volsw(struct snd_kcontrol *kcontrol,
+ 			    struct snd_ctl_elem_value *ucontrol)
+ {
+@@ -511,10 +546,10 @@ static const struct snd_kcontrol_new mt6358_snd_controls[] = {
+ 	/* dl pga gain */
+ 	SOC_DOUBLE_EXT_TLV("Headphone Volume",
+ 			   MT6358_ZCD_CON2, 0, 7, 0x12, 1,
+-			   snd_soc_get_volsw, mt6358_put_volsw, playback_tlv),
++			   mt6358_get_volsw, mt6358_put_volsw, playback_tlv),
+ 	SOC_DOUBLE_EXT_TLV("Lineout Volume",
+ 			   MT6358_ZCD_CON1, 0, 7, 0x12, 1,
+-			   snd_soc_get_volsw, mt6358_put_volsw, playback_tlv),
++			   mt6358_get_volsw, mt6358_put_volsw, playback_tlv),
+ 	SOC_SINGLE_EXT_TLV("Handset Volume",
+ 			   MT6358_ZCD_CON3, 0, 0x12, 1,
+ 			   snd_soc_get_volsw, mt6358_put_volsw, playback_tlv),
+@@ -2317,9 +2352,11 @@ static void mt6358_codec_init_reg(struct mt6358_priv *priv)
+ 			   RG_AUDLOLSCDISABLE_VAUDP15_MASK_SFT,
+ 			   0x1 << RG_AUDLOLSCDISABLE_VAUDP15_SFT);
+ 
+-	/* accdet s/w enable */
+-	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON13,
+-			   0xFFFF, 0x700E);
++	/*
++	 * Cosmo: no "accdet s/w enable" (ACCDET_CON13 = 0x700e). It forces the
++	 * ACCDET comparators and mic bias on in software; the Cosmo runs the
++	 * ACCDET block (mt6358-accdet) and stock leaves CON13 at 0.
++	 */
+ 
+ 	/* gpio miso driving set to 4mA */
+ 	regmap_write(priv->regmap, MT6358_DRV_CON3, 0x8888);
+diff --git a/sound/soc/mediatek/Kconfig b/sound/soc/mediatek/Kconfig
+index ff2869641..72f1e6751 100644
+--- a/sound/soc/mediatek/Kconfig
++++ b/sound/soc/mediatek/Kconfig
+@@ -175,6 +175,19 @@ config SND_SOC_MT8183
+ 	  Select Y if you have such device.
+ 	  If unsure select "N".
+ 
++config SND_SOC_MT6771_COSMO
++	tristate "ASoC Audio driver for the Cosmo Communicator (MT6771, MT6358)"
++	depends on SND_SOC_MT8183
++	select SND_SOC_MT6358
++	select SND_SOC_AW8738
++	select SND_SOC_MT6358_ACCDET
++	help
++	  This adds the ASoC machine driver for the Planet Computers Cosmo
++	  Communicator: MT6358 codec, line-out to two GPIO speaker
++	  amplifiers, headphone jack.
++	  Select Y if you have such device.
++	  If unsure select "N".
++
+ config SND_SOC_MT8183_MT6358_TS3A227E_MAX98357A
+ 	tristate "ASoC Audio driver for MT8183 with MT6358 TS3A227E MAX98357A RT1015 codec"
+ 	depends on I2C && GPIOLIB
+diff --git a/sound/soc/mediatek/mt8183/Makefile b/sound/soc/mediatek/mt8183/Makefile
+index 0d0dcdde0..0151bef29 100644
+--- a/sound/soc/mediatek/mt8183/Makefile
++++ b/sound/soc/mediatek/mt8183/Makefile
+@@ -13,3 +13,4 @@ snd-soc-mt8183-afe-y := \
+ obj-$(CONFIG_SND_SOC_MT8183) += snd-soc-mt8183-afe.o
+ obj-$(CONFIG_SND_SOC_MT8183_MT6358_TS3A227E_MAX98357A) += mt8183-mt6358-ts3a227-max98357.o
+ obj-$(CONFIG_SND_SOC_MT8183_DA7219_MAX98357A) += mt8183-da7219-max98357.o
++obj-$(CONFIG_SND_SOC_MT6771_COSMO) += mt6771-cosmo.o
+diff --git a/sound/soc/mediatek/mt8183/mt6771-cosmo.c b/sound/soc/mediatek/mt8183/mt6771-cosmo.c
+new file mode 100644
+index 000000000..9f5dff3f1
+--- /dev/null
++++ b/sound/soc/mediatek/mt8183/mt6771-cosmo.c
+@@ -0,0 +1,323 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Planet Computers Cosmo Communicator (MT6771) sound card.
++ *
++ * Based on mt8183-mt6358-ts3a227-max98357.c. The Cosmo has no I2S
++ * amplifiers: the MT6358 line-out (LOL) feeds two pulse-mode GPIO speaker
++ * amplifiers (aw8738, added as aux devices), and the headphone jack is on
++ * the MT6358 headphone outputs. The board routing comes from the device
++ * tree ("audio-routing"), the amplifiers from "audio-aux-devs".
++ *
++ * Jack detection: the MT6358 ACCDET (mediatek,accdet phandle) reports into
++ * "Headphone Jack" / "Headset Mic Jack"; UCM switches devices from those.
++ */
++
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++
++#include "../../codecs/mt6358-accdet.h"
++#include "mt8183-afe-common.h"
++
++static struct snd_soc_component *cosmo_accdet;
++static struct snd_soc_jack cosmo_hp_jack;
++
++static int cosmo_playback_startup(struct snd_pcm_substream *substream)
++{
++	static const unsigned int rates[] = { 48000 };
++	static const struct snd_pcm_hw_constraint_list constraints_rates = {
++		.count = ARRAY_SIZE(rates),
++		.list = rates,
++	};
++	static const unsigned int channels[] = { 2 };
++	static const struct snd_pcm_hw_constraint_list constraints_channels = {
++		.count = ARRAY_SIZE(channels),
++		.list = channels,
++	};
++	struct snd_pcm_runtime *runtime = substream->runtime;
++
++	snd_pcm_hw_constraint_list(runtime, 0, SNDRV_PCM_HW_PARAM_RATE,
++				   &constraints_rates);
++	runtime->hw.channels_max = 2;
++	snd_pcm_hw_constraint_list(runtime, 0, SNDRV_PCM_HW_PARAM_CHANNELS,
++				   &constraints_channels);
++	runtime->hw.formats = SNDRV_PCM_FMTBIT_S16_LE;
++	snd_pcm_hw_constraint_msbits(runtime, 0, 16, 16);
++
++	return 0;
++}
++
++static const struct snd_soc_ops cosmo_playback_ops = {
++	.startup = cosmo_playback_startup,
++};
++
++/* FE */
++SND_SOC_DAILINK_DEFS(playback1,
++	DAILINK_COMP_ARRAY(COMP_CPU("DL1")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(playback2,
++	DAILINK_COMP_ARRAY(COMP_CPU("DL2")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(playback3,
++	DAILINK_COMP_ARRAY(COMP_CPU("DL3")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(capture1,
++	DAILINK_COMP_ARRAY(COMP_CPU("UL1")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(capture2,
++	DAILINK_COMP_ARRAY(COMP_CPU("UL2")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(capture3,
++	DAILINK_COMP_ARRAY(COMP_CPU("UL3")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(capture_mono,
++	DAILINK_COMP_ARRAY(COMP_CPU("UL_MONO_1")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++/* Voice call: ADDA <-> PCM 2 (modem 1), no memory interface involved */
++SND_SOC_DAILINK_DEFS(hostless_speech,
++	DAILINK_COMP_ARRAY(COMP_CPU("Hostless Speech DAI")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++/* BE */
++SND_SOC_DAILINK_DEFS(primary_codec,
++	DAILINK_COMP_ARRAY(COMP_CPU("ADDA")),
++	DAILINK_COMP_ARRAY(COMP_CODEC("mt6358-sound", "mt6358-snd-codec-aif1")),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++SND_SOC_DAILINK_DEFS(pcm2,
++	DAILINK_COMP_ARRAY(COMP_CPU("PCM 2")),
++	DAILINK_COMP_ARRAY(COMP_DUMMY()),
++	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++
++#define COSMO_FE(_name, _dir, _link)					\
++	{								\
++		.name = _name,						\
++		.stream_name = _name,					\
++		.trigger = { SND_SOC_DPCM_TRIGGER_PRE,			\
++			     SND_SOC_DPCM_TRIGGER_PRE },		\
++		.dynamic = 1,						\
++		._dir = 1,						\
++		SND_SOC_DAILINK_REG(_link),				\
++	}
++
++static struct snd_soc_dai_link cosmo_dai_links[] = {
++	/* FE */
++	{
++		.name = "Playback_1",
++		.stream_name = "Playback_1",
++		.trigger = { SND_SOC_DPCM_TRIGGER_PRE,
++			     SND_SOC_DPCM_TRIGGER_PRE },
++		.dynamic = 1,
++		.playback_only = 1,
++		.ops = &cosmo_playback_ops,
++		SND_SOC_DAILINK_REG(playback1),
++	},
++	COSMO_FE("Playback_2", playback_only, playback2),
++	COSMO_FE("Playback_3", playback_only, playback3),
++	COSMO_FE("Capture_1", capture_only, capture1),
++	COSMO_FE("Capture_2", capture_only, capture2),
++	COSMO_FE("Capture_3", capture_only, capture3),
++	COSMO_FE("Capture_Mono_1", capture_only, capture_mono),
++	{
++		.name = "Hostless_Speech",
++		.stream_name = "Hostless_Speech",
++		.trigger = { SND_SOC_DPCM_TRIGGER_PRE,
++			     SND_SOC_DPCM_TRIGGER_PRE },
++		.dynamic = 1,
++		.ignore_suspend = 1,
++		SND_SOC_DAILINK_REG(hostless_speech),
++	},
++
++	/* BE */
++	{
++		.name = "Primary Codec",
++		.no_pcm = 1,
++		.ignore_suspend = 1,
++		SND_SOC_DAILINK_REG(primary_codec),
++	},
++	{
++		.name = "PCM 2",
++		.no_pcm = 1,
++		.ignore_suspend = 1,
++		SND_SOC_DAILINK_REG(pcm2),
++	},
++};
++
++static const struct snd_soc_dapm_widget cosmo_dapm_widgets[] = {
++	SND_SOC_DAPM_SPK("Speaker", NULL),
++	SND_SOC_DAPM_HP("Headphone", NULL),
++	SND_SOC_DAPM_MIC("Headset Mic", NULL),
++	SND_SOC_DAPM_MIC("Built-in Mic", NULL),
++	/* MT6358 RCV output (stock Voice_Amp_Switch): the handset receiver */
++	SND_SOC_DAPM_SPK("Earpiece", NULL),
++	/*
++	 * Second built-in mic on AIN2 (stock builtin_Mic_Mic1_Inverse, IN_ADC3),
++	 * at the Enter-key end. Without an endpoint behind AIN2 the card, being
++	 * fully routed, powers the ADC down as soon as a PGA mux selects AIN2.
++	 */
++	SND_SOC_DAPM_MIC("Secondary Mic", NULL),
++	/*
++	 * The modem (MD1) on the far side of PCM 2. With fully_routed the AFE's
++	 * AFE_TO_MD1 / MD1_TO_AFE pins are not endpoints by themselves, so
++	 * without these the PCM 2 widgets never power up (PCM_2_EN stays off)
++	 * even while the Hostless_Speech PCM runs.
++	 */
++	SND_SOC_DAPM_SINK("Modem Out"),
++	SND_SOC_DAPM_SIGGEN("Modem In"),
++};
++
++static const struct snd_soc_dapm_route cosmo_dapm_routes[] = {
++	{ "Modem Out", NULL, "AFE_TO_MD1" },
++	{ "MD1_TO_AFE", NULL, "Modem In" },
++	{ "Earpiece", NULL, "Receiver" },
++	{ "AIN2", NULL, "Secondary Mic" },
++};
++
++static const struct snd_kcontrol_new cosmo_snd_controls[] = {
++	SOC_DAPM_PIN_SWITCH("Speaker"),
++	SOC_DAPM_PIN_SWITCH("Headphone"),
++	SOC_DAPM_PIN_SWITCH("Headset Mic"),
++	SOC_DAPM_PIN_SWITCH("Built-in Mic"),
++	SOC_DAPM_PIN_SWITCH("Earpiece"),
++	SOC_DAPM_PIN_SWITCH("Secondary Mic"),
++};
++
++/*
++ * One jack, two pins: "Headphone Jack" and "Headset Mic Jack" controls for
++ * UCM. The Headset Mic pin is only enabled while a headset is plugged in.
++ */
++static struct snd_soc_jack_pin cosmo_jack_pins[] = {
++	{ .pin = "Headphone",	.mask = SND_JACK_HEADPHONE },
++	{ .pin = "Headset Mic",	.mask = SND_JACK_MICROPHONE },
++};
++
++static int cosmo_late_probe(struct snd_soc_card *card)
++{
++	int ret;
++
++	if (!cosmo_accdet)
++		return 0;
++
++	ret = snd_soc_card_jack_new_pins(card, "Headset Jack", SND_JACK_HEADSET,
++					 &cosmo_hp_jack, cosmo_jack_pins,
++					 ARRAY_SIZE(cosmo_jack_pins));
++	if (ret)
++		return dev_err_probe(card->dev, ret,
++				     "Headset Jack create failed\n");
++
++	return mt6358_accdet_enable_jack_detect(cosmo_accdet, &cosmo_hp_jack);
++}
++
++static struct snd_soc_card cosmo_card = {
++	.name = "cosmo",
++	.owner = THIS_MODULE,
++	.dai_link = cosmo_dai_links,
++	.num_links = ARRAY_SIZE(cosmo_dai_links),
++	.dapm_widgets = cosmo_dapm_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(cosmo_dapm_widgets),
++	.dapm_routes = cosmo_dapm_routes,
++	.num_dapm_routes = ARRAY_SIZE(cosmo_dapm_routes),
++	.controls = cosmo_snd_controls,
++	.num_controls = ARRAY_SIZE(cosmo_snd_controls),
++	.fully_routed = true,
++	.late_probe = cosmo_late_probe,
++};
++
++static int cosmo_get_accdet(struct device *dev)
++{
++	struct device_node *np;
++	struct platform_device *accdet_pdev;
++
++	cosmo_accdet = NULL;
++	np = of_parse_phandle(dev->of_node, "mediatek,accdet", 0);
++	if (!np)
++		return 0;
++
++	accdet_pdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!accdet_pdev)
++		return -EPROBE_DEFER;
++
++	cosmo_accdet = snd_soc_lookup_component(&accdet_pdev->dev, NULL);
++	put_device(&accdet_pdev->dev);
++	if (!cosmo_accdet)
++		return dev_err_probe(dev, -EPROBE_DEFER,
++				     "waiting for the ACCDET component\n");
++	return 0;
++}
++
++static int cosmo_sound_probe(struct platform_device *pdev)
++{
++	struct snd_soc_card *card = &cosmo_card;
++	struct device_node *platform_node;
++	struct snd_soc_dai_link *dai_link;
++	int ret, i;
++
++	platform_node = of_parse_phandle(pdev->dev.of_node,
++					 "mediatek,platform", 0);
++	if (!platform_node)
++		return dev_err_probe(&pdev->dev, -EINVAL,
++				     "property 'mediatek,platform' missing\n");
++
++	card->dev = &pdev->dev;
++
++	ret = cosmo_get_accdet(&pdev->dev);
++	if (ret)
++		goto out;
++
++	for_each_card_prelinks(card, i, dai_link) {
++		if (!dai_link->platforms->name)
++			dai_link->platforms->of_node = platform_node;
++	}
++
++	ret = snd_soc_of_parse_audio_routing(card, "audio-routing");
++	if (ret)
++		goto out;
++
++	ret = snd_soc_of_parse_aux_devs(card, "audio-aux-devs");
++	if (ret)
++		goto out;
++
++	ret = devm_snd_soc_register_card(&pdev->dev, card);
++	if (ret)
++		dev_err_probe(&pdev->dev, ret, "failed to register card\n");
++out:
++	of_node_put(platform_node);
++	return ret;
++}
++
++static const struct of_device_id cosmo_sound_dt_match[] = {
++	{ .compatible = "planet,cosmo-communicator-sound" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, cosmo_sound_dt_match);
++
++static struct platform_driver cosmo_sound_driver = {
++	.driver = {
++		.name = "mt6771-cosmo-sound",
++		.of_match_table = cosmo_sound_dt_match,
++		.pm = &snd_soc_pm_ops,
++	},
++	.probe = cosmo_sound_probe,
++};
++module_platform_driver(cosmo_sound_driver);
++
++MODULE_DESCRIPTION("Cosmo Communicator (MT6771 + MT6358) ALSA SoC machine driver");
++MODULE_LICENSE("GPL");

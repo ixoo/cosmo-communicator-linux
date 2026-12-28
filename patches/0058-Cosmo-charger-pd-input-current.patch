@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: charger pd input current
+
+mt6370-charger: optionally draw the current that a computer's port agreed
+on through USB PD, as Planet's kernel does.
+
+diff --git a/drivers/power/supply/mt6370-charger.c b/drivers/power/supply/mt6370-charger.c
+index 119bcce0d..c79c8b7fb 100644
+--- a/drivers/power/supply/mt6370-charger.c
++++ b/drivers/power/supply/mt6370-charger.c
+@@ -174,6 +174,7 @@ struct mt6370_priv {
+ 	int pe40_floor_mv;	/* last step-up for MIVR: no lower than this */
+ 	u32 pe40_mivr_save;
+ 	u32 pd_aicr_cap;	/* fixed PD contract current, 0 = none */
++	bool pd_input;		/* pd_input_current as last applied */
+ 	/* Cosmo: heat-based charge limit (vendor abcct), under policy_lock */
+ 	unsigned long cool_state;
+ 	/* Cosmo: charger WDT (vendor plug_in / enable_otg), under wdt_lock */
+@@ -402,6 +403,17 @@ static int mt6370_chg_otg_of_parse_cb(struct device_node *of,
+ 				  MT6370_OTG_PIN_EN_MASK);
+ }
+ 
++/*
++ * A computer's port gives 500 mA by its USB type, but may have agreed on more
++ * through USB PD. The vendor kernel then takes the agreed input current and
++ * leaves the battery's charge current low (mtk_pdc_check_charger() comes
++ * before the port type in swchg_select_charging_current_limit()).
++ */
++static bool pd_input_current;
++module_param(pd_input_current, bool, 0644);
++MODULE_PARM_DESC(pd_input_current,
++		 "Draw the current agreed through USB PD from computers too (default off)");
++
+ /* Input / charge current for the detected port, as the vendor kernel. */
+ static void mt6370_chg_apply_port_limits(struct mt6370_priv *priv)
+ {
+@@ -441,7 +453,8 @@ static void mt6370_chg_apply_port_limits(struct mt6370_priv *priv)
+ 	}
+ 
+ 	/* Vendor PDC path: a fixed PD contract sets the input current */
+-	if (priv->attach && priv->pd_aicr_cap && aicr > priv->pd_aicr_cap)
++	if (priv->attach && priv->pd_aicr_cap &&
++	    (aicr > priv->pd_aicr_cap || priv->pd_input))
+ 		aicr = priv->pd_aicr_cap;
+ 
+ 	ichg = max_t(u32, ichg, MT6370_COSMO_ICHG_DEFAULT);
+@@ -1133,8 +1146,9 @@ static void mt6370_pe40_dwork_func(struct work_struct *work)
+ 		cap = cur;
+ 
+ update_cap:
+-	if (cap != priv->pd_aicr_cap) {
++	if (cap != priv->pd_aicr_cap || priv->pd_input != pd_input_current) {
+ 		priv->pd_aicr_cap = cap;
++		priv->pd_input = pd_input_current;
+ 		mt6370_chg_apply_port_limits(priv);
+ 	}
+ 	if (psy)

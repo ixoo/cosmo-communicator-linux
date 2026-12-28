@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] soc: mediatek: mtk-socinfo: Add MT6771
+
+The two efuse cells of the Planet Computers Cosmo Communicator's MT6771
+read 0x42 and 0, so the driver fails to probe: "Failed to get socinfo
+data". Add an entry. The same numbers may appear on other Helio P60 and
+P70 devices; nothing here tells the two apart.
+
+diff --git a/drivers/soc/mediatek/mtk-socinfo.c b/drivers/soc/mediatek/mtk-socinfo.c
+index cd14706c2..904efe30e 100644
+--- a/drivers/soc/mediatek/mtk-socinfo.c
++++ b/drivers/soc/mediatek/mtk-socinfo.c
+@@ -43,6 +43,7 @@ struct socinfo_data {
+ static const char *cell_names[MAX_CELLS] = {"socinfo-data1", "socinfo-data2"};
+ 
+ static struct socinfo_data socinfo_data_table[] = {
++	MTK_SOCINFO_ENTRY("MT6771", "MT6771V", "Helio P60/P70", 0x00000042, 0x00000000),
+ 	MTK_SOCINFO_ENTRY("MT8173", "MT8173V/AC", "MT8173", 0x6CA20004, 0x10000000),
+ 	MTK_SOCINFO_ENTRY("MT8183", "MT8183V/AZA", "Kompanio 500", 0x00010043, 0x00000840),
+ 	MTK_SOCINFO_ENTRY("MT8183", "MT8183V/AZA", "Kompanio 500", 0x00010043, 0x00000940),

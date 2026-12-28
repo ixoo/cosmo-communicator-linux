@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] misc: mediatek-connectivity: Build the GPS switch
+
+The link driver leaves out its GPS part unless CONFIG_MTK_COMBO_GPS is set.
+Then switching the GPS function on fails with -5, without a message, and
+opening /dev/gnss0 of gnss-mt6771 returns an input/output error.
+
+Set it for the whole driver but not for gps_drv_init.c, which would start the
+vendor's own GPS device.
+
+Tested on the Cosmo: the receiver starts, takes its software and sends
+measurements every second, and Wi-Fi still finds networks on both bands.
+
+diff --git a/drivers/misc/mediatek-connectivity/common/Kbuild b/drivers/misc/mediatek-connectivity/common/Kbuild
+index 0e18720fc..78a3cf7e2 100644
+--- a/drivers/misc/mediatek-connectivity/common/Kbuild
++++ b/drivers/misc/mediatek-connectivity/common/Kbuild
+@@ -10,6 +10,9 @@ ccflags-y += -I$(src) -I$(src)/common_main/linux/include -I$(src)/common_main/li
+ ccflags-y += -I$(src)/common_main/platform/include -I$(src)/common_main/core/include
+ ccflags-y += -I$(src)/common_main/include -I$(src)/common_detect/drv_init/inc -I$(src)/common_detect
+ ccflags-y += -I$(src)/debug_utility -I$(src)/../btif/inc
++# Lets gnss-mt6771 switch the GPS function on. The vendor GPS device (gps_drv_init.c) stays out.
++ccflags-y += -D CONFIG_MTK_COMBO_GPS
++CFLAGS_common_detect/drv_init/gps_drv_init.o += -U CONFIG_MTK_COMBO_GPS
+ wmt_drv-objs := common_detect/wmt_detect_pwr.o common_detect/wmt_detect.o common_detect/mtk_wcn_stub_alps.o \
+  common_detect/wmt_gpio.o common_detect/sdio_detect.o \
+  common_detect/drv_init/conn_drv_init.o common_detect/drv_init/bluetooth_drv_init.o \

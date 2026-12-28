@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: front camera frame rate
+
+gc5035: start each size with its own pause between pictures. A longer one
+from the size used before stayed, so 1280x720 gave 52.6 instead of 60
+pictures a second after 1296x972.
+
+diff --git a/drivers/media/i2c/gc5035.c b/drivers/media/i2c/gc5035.c
+index 748d2cda8..2f1e4bb0b 100644
+--- a/drivers/media/i2c/gc5035.c
++++ b/drivers/media/i2c/gc5035.c
+@@ -1282,6 +1282,8 @@ static int gc5035_set_fmt(struct v4l2_subdev *sd,
+ 		__v4l2_ctrl_modify_range(gc5035->vblank, vblank_def,
+ 					 GC5035_VTS_MAX - mode->height,
+ 					 4, vblank_def);
++		/* A value that fits the new range stays: 1280x720 ran at 52.6 fps */
++		__v4l2_ctrl_s_ctrl(gc5035->vblank, vblank_def);
+ 	}
+ 	mutex_unlock(&gc5035->mutex);
+ 

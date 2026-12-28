@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: key driver workqueue
+
+aw9523-keypad: use the workqueue's new name; 7.4 warns about the old one.
+
+diff --git a/drivers/input/keyboard/aw9523-keypad.c b/drivers/input/keyboard/aw9523-keypad.c
+index 63d7df492..e805d1c25 100644
+--- a/drivers/input/keyboard/aw9523-keypad.c
++++ b/drivers/input/keyboard/aw9523-keypad.c
+@@ -284,7 +284,7 @@ static irqreturn_t aw9523_kp_irq(int irq, void *data)
+ 	/* level-low line: keep it off until the scan work goes idle */
+ 	disable_irq_nosync(irq);
+ 	kp->irq_off = true;
+-	mod_delayed_work(system_wq, &kp->work,
++	mod_delayed_work(system_percpu_wq, &kp->work,
+ 			 msecs_to_jiffies(AW9523_FIRST_SCAN_MS));
+ 	return IRQ_HANDLED;
+ }

@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: false messages
+
+Small messages: the FM radio's sound clock was read while the sound block
+was off ("ASoC error (-16)"), and lifting the charge limit said "allowed at
+-1 %".
+
+diff --git a/drivers/power/supply/mt6370-charger.c b/drivers/power/supply/mt6370-charger.c
+index ad22314f2..85e777f8a 100644
+--- a/drivers/power/supply/mt6370-charger.c
++++ b/drivers/power/supply/mt6370-charger.c
+@@ -628,8 +628,11 @@ static void mt6370_chg_limit_check(struct mt6370_priv *priv)
+ 		dev_err(priv->dev, "Failed to set CHG_EN: %d\n", ret);
+ 		return;
+ 	}
+-	dev_info(priv->dev, "charge limit %d %%: charging %s at %d %%\n", end,
+-		 full ? "stopped" : "allowed", val.intval);
++	if (val.intval >= 0)
++		dev_info(priv->dev, "charge limit %d %%: charging %s at %d %%\n",
++			 end, full ? "stopped" : "allowed", val.intval);
++	else
++		dev_info(priv->dev, "charge limit %d %%: charging allowed\n", end);
+ 	power_supply_changed(priv->psy);
+ }
+ 
+diff --git a/sound/soc/mediatek/mt8183/mt8183-dai-i2s.c b/sound/soc/mediatek/mt8183/mt8183-dai-i2s.c
+index 8e87ced2b..4f0c5c3ad 100644
+--- a/sound/soc/mediatek/mt8183/mt8183-dai-i2s.c
++++ b/sound/soc/mediatek/mt8183/mt8183-dai-i2s.c
+@@ -267,6 +267,18 @@ enum {
+ 	SUPPLY_SEQ_I2S_EN,
+ };
+ 
++static int mtk_connsys_i2s_clk_event(struct snd_soc_dapm_widget *w,
++				     struct snd_kcontrol *kcontrol,
++				     int event)
++{
++	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
++	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(cmpnt);
++
++	/* The bit switches the clock off */
++	return regmap_update_bits(afe->regmap, AUDIO_TOP_CON0, BIT(PDN_I2S_SFT),
++				  SND_SOC_DAPM_EVENT_ON(event) ? 0 : BIT(PDN_I2S_SFT));
++}
++
+ static int mtk_apll_event(struct snd_soc_dapm_widget *w,
+ 			  struct snd_kcontrol *kcontrol,
+ 			  int event)
+@@ -413,8 +425,13 @@ static const struct snd_soc_dapm_widget mtk_dai_i2s_widgets[] = {
+ 
+ 	/* CONNSYS (FM radio) */
+ 	SND_SOC_DAPM_INPUT("CONNSYS"),
+-	SND_SOC_DAPM_SUPPLY("CONNSYS_I2S_CLK", AUDIO_TOP_CON0,
+-			    PDN_I2S_SFT, 1, NULL, 0),
++	/*
++	 * DAPM would read the clock's register for its first state, while the
++	 * registers can't be read: so it is set by an event.
++	 */
++	SND_SOC_DAPM_SUPPLY("CONNSYS_I2S_CLK", SND_SOC_NOPM, 0, 0,
++			    mtk_connsys_i2s_clk_event,
++			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+ };
+ 
+ static int mtk_afe_i2s_share_connect(struct snd_soc_dapm_widget *source,

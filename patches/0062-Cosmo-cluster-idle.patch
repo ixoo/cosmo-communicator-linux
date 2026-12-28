@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: cluster idle
+
+Cosmo: a cluster whose cores are all idle can go off, as in Planet's
+kernel. Off by default (cosmo_cpu_hotplug.cluster_idle).
+
+diff --git a/drivers/cpuidle/cpuidle-psci.c b/drivers/cpuidle/cpuidle-psci.c
+index 3c48876ae..07c6082c6 100644
+--- a/drivers/cpuidle/cpuidle-psci.c
++++ b/drivers/cpuidle/cpuidle-psci.c
+@@ -23,6 +23,7 @@
+ #include <linux/slab.h>
+ #include <linux/string.h>
+ #include <linux/syscore_ops.h>
++#include <linux/soc/mediatek/cosmo-cluster-idle.h>
+ 
+ #include <asm/cpuidle.h>
+ #include <trace/events/power.h>
+@@ -218,9 +219,19 @@ static void psci_idle_init_cpuhp(void)
+ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
+ 					   struct cpuidle_driver *drv, int idx)
+ {
+-	u32 *state = __this_cpu_read(psci_cpuidle_data.psci_states);
++	u32 *states = __this_cpu_read(psci_cpuidle_data.psci_states);
++	u32 state = states[idx];
++	int ret;
++
++	/* The last core of a cluster may take the whole cluster down */
++	if (idx)
++		state = cosmo_cluster_idle_enter(dev, drv, idx, state);
+ 
+-	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state[idx]);
++	/* Returns from here for idx 0 */
++	ret = CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state);
++
++	cosmo_cluster_idle_exit(dev);
++	return ret;
+ }
+ 
+ static const struct of_device_id psci_idle_state_match[] = {
+diff --git a/drivers/soc/mediatek/cosmo-cpu-hotplug.c b/drivers/soc/mediatek/cosmo-cpu-hotplug.c
+index eec5c571f..fd195dccc 100644
+--- a/drivers/soc/mediatek/cosmo-cpu-hotplug.c
++++ b/drivers/soc/mediatek/cosmo-cpu-hotplug.c
+@@ -24,9 +24,17 @@
+  * deep state and awake (stock mcdi_pause: WFI only + wake all CPUs; here
+  * a CPU latency QoS request of 0 + wake_up_all_idle_cpus()), then write
+  * the new online mask and resume.
++ *
++ * Cluster idle. As stock: every core that idles goes down by itself, and the
++ * last one of its cluster tells the SSPM that the cluster may go too (mailbox
++ * 3 slot 0 or 1) and enters PSCI CPU_SUSPEND with the cluster's parameter,
++ * 0x01010001, for which the ATF flushes the L2 cache. The other cores keep
++ * 0x00010001. Stock does it if no core of the cluster is expected back
++ * before the state's residency; here the next timer of each core tells.
+  */
+ #include <linux/arm-smccc.h>
+ #include <linux/cpuhotplug.h>
++#include <linux/cpuidle.h>
+ #include <linux/cpumask.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+@@ -34,6 +42,8 @@
+ #include <linux/of.h>
+ #include <linux/pm_qos.h>
+ #include <linux/sched.h>
++#include <linux/soc/mediatek/cosmo-cluster-idle.h>
++#include <linux/spinlock.h>
+ 
+ #define MTK_SIP_POWER_DOWN_CORE	0xC2000218
+ 
+@@ -48,6 +58,12 @@ MODULE_PARM_DESC(errors, "POWER_DOWN_CORE calls that returned non-zero");
+ #define MCDI_MBOX_BASE		0x10480000	/* SSPM mailbox 3 */
+ #define MCDI_AVAIL_CPU_MASK	(4 * 7)
+ #define MCDI_CPU_ISOLATION_MASK	(4 * 12)
++#define MCDI_CLUSTER_CAN_OFF(c)	(4 * (c))	/* read by the SSPM */
++#define MCDI_PWR_STAT		(4 * 8)		/* set bit: off; cores 0-7, clusters 16-17 */
++#define MCDI_CLUSTER_CNT(c)	(4 * (10 + (c)))	/* times off, by the SSPM */
++
++#define PSCI_CPU_OFF		0x00010001
++#define PSCI_CLUSTER_OFF	0x01010001
+ 
+ static void __iomem *mcdi_mbox;
+ static struct pm_qos_request mcdi_pause_req;
+@@ -56,6 +72,92 @@ static unsigned int mcdi_mask_writes;
+ module_param(mcdi_mask_writes, uint, 0444);
+ MODULE_PARM_DESC(mcdi_mask_writes, "AVAIL_CPU_MASK writes since boot");
+ 
++static bool cluster_idle;
++module_param(cluster_idle, bool, 0644);
++MODULE_PARM_DESC(cluster_idle,
++		 "Let a cluster go off when all its cores are idle (default off)");
++
++static DEFINE_RAW_SPINLOCK(cluster_lock);
++static unsigned int idle_cores;			/* bit per CPU, under cluster_lock */
++static unsigned int cluster_asked[2];		/* under cluster_lock */
++
++static int cluster_stat_get(char *buf, const struct kernel_param *kp)
++{
++	if (!mcdi_mbox)
++		return -ENODEV;
++
++	return sysfs_emit(buf, "small: asked %u, off %u\nbig: asked %u, off %u\nnow off: 0x%x\n",
++			  READ_ONCE(cluster_asked[0]),
++			  readl(mcdi_mbox + MCDI_CLUSTER_CNT(0)),
++			  READ_ONCE(cluster_asked[1]),
++			  readl(mcdi_mbox + MCDI_CLUSTER_CNT(1)),
++			  readl(mcdi_mbox + MCDI_PWR_STAT));
++}
++
++static const struct kernel_param_ops cluster_stat_ops = {
++	.get = cluster_stat_get,
++};
++module_param_cb(cluster_stat, &cluster_stat_ops, NULL, 0444);
++MODULE_PARM_DESC(cluster_stat, "How often each cluster went off");
++
++/* Is no core of the cluster expected back before the residency is over? */
++static bool cosmo_cluster_stays_idle(unsigned int cores, u64 residency_ns)
++{
++	ktime_t next, until = 0;
++	int cpu;
++
++	for_each_online_cpu(cpu) {
++		struct cpuidle_device *dev = per_cpu(cpuidle_devices, cpu);
++
++		if (!(cores & BIT(cpu)))
++			continue;
++		/* 0: not known, as in s2idle */
++		next = dev ? READ_ONCE(dev->next_hrtimer) : 0;
++		if (!next)
++			return false;
++		if (!until || next < until)
++			until = next;
++	}
++
++	return until && ktime_to_ns(ktime_sub(until, ktime_get())) >= (s64)residency_ns;
++}
++
++/* Called with interrupts off. Returns the PSCI parameter to use. */
++u32 cosmo_cluster_idle_enter(struct cpuidle_device *dev,
++			     struct cpuidle_driver *drv, int idx, u32 state)
++{
++	unsigned int cluster = dev->cpu / 4;
++	unsigned int cores;
++
++	if (!mcdi_mbox || state != PSCI_CPU_OFF || cluster > 1)
++		return state;
++
++	cores = cpumask_bits(cpu_online_mask)[0] & (0xf << (4 * cluster));
++
++	raw_spin_lock(&cluster_lock);
++	idle_cores |= BIT(dev->cpu);
++	if (READ_ONCE(cluster_idle) && (idle_cores & cores) == cores &&
++	    cosmo_cluster_stays_idle(cores,
++				     drv->states[idx].target_residency_ns)) {
++		writel(1, mcdi_mbox + MCDI_CLUSTER_CAN_OFF(cluster));
++		cluster_asked[cluster]++;
++		state = PSCI_CLUSTER_OFF;
++	}
++	raw_spin_unlock(&cluster_lock);
++
++	return state;
++}
++
++void cosmo_cluster_idle_exit(struct cpuidle_device *dev)
++{
++	if (!mcdi_mbox)
++		return;
++
++	raw_spin_lock(&cluster_lock);
++	idle_cores &= ~BIT(dev->cpu);
++	raw_spin_unlock(&cluster_lock);
++}
++
+ static void cosmo_mcdi_avail_update(void)
+ {
+ 	u32 mask = 0;
+diff --git a/include/linux/soc/mediatek/cosmo-cluster-idle.h b/include/linux/soc/mediatek/cosmo-cluster-idle.h
+new file mode 100644
+index 000000000..2457142b7
+--- /dev/null
++++ b/include/linux/soc/mediatek/cosmo-cluster-idle.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __COSMO_CLUSTER_IDLE_H
++#define __COSMO_CLUSTER_IDLE_H
++
++#include <linux/types.h>
++
++struct cpuidle_device;
++struct cpuidle_driver;
++
++#ifdef CONFIG_COSMO_CPU_HOTPLUG
++u32 cosmo_cluster_idle_enter(struct cpuidle_device *dev,
++			     struct cpuidle_driver *drv, int idx, u32 state);
++void cosmo_cluster_idle_exit(struct cpuidle_device *dev);
++#else
++static inline u32 cosmo_cluster_idle_enter(struct cpuidle_device *dev,
++					   struct cpuidle_driver *drv, int idx,
++					   u32 state)
++{
++	return state;
++}
++static inline void cosmo_cluster_idle_exit(struct cpuidle_device *dev) { }
++#endif
++
++#endif

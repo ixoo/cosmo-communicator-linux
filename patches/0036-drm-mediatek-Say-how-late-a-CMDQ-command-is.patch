@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] drm/mediatek: Say how late a CMDQ command is
+
+To tell a slow command from one that never finishes. Not for upstream.
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 821ebf1b4..9d370f6de 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -55,6 +55,8 @@ struct mtk_crtc {
+ 	struct cmdq_pkt			cmdq_handle;
+ 	u32				cmdq_event;
+ 	u32				cmdq_vblank_cnt;
++	ktime_t				cmdq_sent;
++	bool				cmdq_late;
+ 	wait_queue_head_t		cb_blocking_queue;
+ #endif
+ 
+@@ -292,6 +294,13 @@ static void ddp_cmdq_cb(struct mbox_client *cl, void *mssg)
+ 	pm_runtime_mark_last_busy(cmdq_cl->chan->mbox->dev);
+ 	pm_runtime_put_autosuspend(cmdq_cl->chan->mbox->dev);
+ 
++	if (mtk_crtc->cmdq_late) {
++		mtk_crtc->cmdq_late = false;
++		drm_info(mtk_crtc->base.dev, "late CMDQ command: %s after %lld us\n",
++			 data->sta < 0 ? "dropped" : "done",
++			 ktime_us_delta(ktime_get(), mtk_crtc->cmdq_sent));
++	}
++
+ 	if (data->sta < 0)
+ 		return;
+ 
+@@ -634,6 +643,8 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
+ 		 * so it's timeout after 3 vblank interrupt.
+ 		 * If it fail to execute in next 3 vblank, timeout happen.
+ 		 */
++		mtk_crtc->cmdq_sent = ktime_get();
++		mtk_crtc->cmdq_late = false;
+ 		mtk_crtc->cmdq_vblank_cnt = 3;
+ 
+ 		mbox_send_message(mtk_crtc->cmdq_client.chan, cmdq_handle);
+@@ -662,9 +673,12 @@ static void mtk_crtc_ddp_irq(void *data)
+ 	struct drm_device *dev = mtk_crtc->base.dev;
+ 	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan)
+ 		mtk_crtc_ddp_config(crtc, NULL);
+-	else if (mtk_crtc->cmdq_vblank_cnt > 0 && --mtk_crtc->cmdq_vblank_cnt == 0)
+-		drm_err(dev, "mtk_crtc %d CMDQ execute command timeout!\n",
+-			drm_crtc_index(&mtk_crtc->base));
++	else if (mtk_crtc->cmdq_vblank_cnt > 0 && --mtk_crtc->cmdq_vblank_cnt == 0) {
++		mtk_crtc->cmdq_late = true;
++		drm_err(dev, "mtk_crtc %d CMDQ execute command timeout! %lld us after it was sent\n",
++			drm_crtc_index(&mtk_crtc->base),
++			ktime_us_delta(ktime_get(), mtk_crtc->cmdq_sent));
++	}
+ #else
+ 	if (!priv->data->shadow_register)
+ 		mtk_crtc_ddp_config(crtc, NULL);

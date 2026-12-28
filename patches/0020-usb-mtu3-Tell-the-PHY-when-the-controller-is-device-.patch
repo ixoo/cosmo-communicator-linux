@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] usb: mtu3: Tell the PHY when the controller is device only
+
+On MT6771 the controller's own ID override does not stick, so the port
+only takes the device role if the PHY forces it. A role switch on the
+Planet Computers Cosmo Communicator needs the same.
+
+Set the PHY's mode when dr_mode is peripheral.
+
+diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
+index e50e32c27..709bbd7b8 100644
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -330,6 +330,7 @@ static int mtu3_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	struct ssusb_mtk *ssusb;
+ 	int ret = -ENOMEM;
++	int i;
+ 
+ 	/* all elements are set to ZERO as default value */
+ 	ssusb = devm_kzalloc_obj(dev, *ssusb);
+@@ -397,6 +398,9 @@ static int mtu3_probe(struct platform_device *pdev)
+ 			dev_err(dev, "failed to initialize gadget\n");
+ 			goto comm_exit;
+ 		}
++		/* The controller may only learn its role from the PHY */
++		for (i = 0; i < ssusb->num_phys; i++)
++			phy_set_mode(ssusb->phys[i], PHY_MODE_USB_DEVICE);
+ 		break;
+ 	case USB_DR_MODE_HOST:
+ 		ret = ssusb_host_init(ssusb, node);

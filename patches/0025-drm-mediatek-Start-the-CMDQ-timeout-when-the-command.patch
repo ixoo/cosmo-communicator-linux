@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] drm/mediatek: Start the CMDQ timeout when the command is sent
+
+mtk_crtc_update_config() allows a CMDQ command three vblanks to finish, but
+starts to count before it resumes the mailbox and sends the command. When
+other tasks keep the CPU busy in between, the three vblanks can pass before
+the hardware has seen the command, and the driver reports a timeout that
+did not happen:
+
+  mediatek-drm: [drm] *ERROR* mtk_crtc 0 CMDQ execute command timeout!
+
+Set the count right before the command is sent, with preemption off until
+it is. Sending doesn't sleep, as the client doesn't use tx_block. If the
+mailbox can't be resumed no command is sent, and no timeout is counted
+either.
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_crtc.c b/drivers/gpu/drm/mediatek/mtk_crtc.c
+index 4ec74da66..821ebf1b4 100644
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -615,6 +615,18 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
+ 					   cmdq_handle->pa_base,
+ 					   cmdq_handle->cmd_buf_size,
+ 					   DMA_TO_DEVICE);
++		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
++		mtk_crtc->config_updating = false;
++		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
++
++		if (pm_runtime_resume_and_get(mtk_crtc->cmdq_client.chan->mbox->dev) < 0)
++			goto update_config_out;
++
++		/*
++		 * The count runs from here, so the task must not lose the CPU
++		 * between setting it and sending the command.
++		 */
++		preempt_disable();
+ 		/*
+ 		 * CMDQ command should execute in next 3 vblank.
+ 		 * One vblank interrupt before send message (occasionally)
+@@ -624,15 +636,9 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
+ 		 */
+ 		mtk_crtc->cmdq_vblank_cnt = 3;
+ 
+-		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+-		mtk_crtc->config_updating = false;
+-		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+-
+-		if (pm_runtime_resume_and_get(mtk_crtc->cmdq_client.chan->mbox->dev) < 0)
+-			goto update_config_out;
+-
+ 		mbox_send_message(mtk_crtc->cmdq_client.chan, cmdq_handle);
+ 		mbox_client_txdone(mtk_crtc->cmdq_client.chan, 0);
++		preempt_enable();
+ 		goto update_config_out;
+ 	}
+ #endif

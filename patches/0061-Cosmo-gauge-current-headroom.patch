@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: gauge current headroom
+
+mt6358-gauge: let the battery's resistance follow its temperature, and
+report how much current it can give.
+
+diff --git a/drivers/power/supply/mt6358-gauge.c b/drivers/power/supply/mt6358-gauge.c
+index aa4f60948..5f0971697 100644
+--- a/drivers/power/supply/mt6358-gauge.c
++++ b/drivers/power/supply/mt6358-gauge.c
+@@ -26,6 +26,11 @@
+  *  - anchors: 100 % when the charger reports charge done; 0 % below
+  *    3.40 V and at most 3 % below 3.45 V (open-circuit estimate);
+  *  - 100 % is only shown once the charger reports done (99 % before).
++ *
++ * R follows the battery's temperature (battery node resistance-temp-table).
++ * CURRENT_MAX is the current that would pull the battery down to 3.10 V, the
++ * vendor's lower limit (DLPT_VOLT_MIN). battery-headroom keeps the CPUs under
++ * it.
+  */
+ 
+ #include <linux/iio/consumer.h>
+@@ -73,6 +78,21 @@
+ #define SOC_START_SAMPLES		5
+ #define R_INT_DEFAULT_UOHM		171000	/* median of the 25 C profile */
+ 
++/* Current headroom */
++#define HEADROOM_FLOOR_UV		3100000
++#define HEADROOM_MAX_UA			10000000
++#define HEADROOM_STEP_UA		100000	/* smaller changes aren't announced */
++
++/*
++ * The vendor's table is for a new battery. Its resistance grows with age, and
++ * too low a value here means a sudden power off. The growth doesn't depend on
++ * the temperature, so it is added rather than multiplied.
++ */
++static unsigned int aging_uohm = 85000;
++module_param(aging_uohm, uint, 0644);
++MODULE_PARM_DESC(aging_uohm,
++		 "Resistance added to a new battery's for the current headroom, in uOhm (default 85000)");
++
+ struct mt6358_gauge {
+ 	struct device *dev;
+ 	struct regmap *map;
+@@ -97,6 +117,8 @@ struct mt6358_gauge {
+ 	bool charger_done;
+ 	bool ready;			/* start value set */
+ 	int last_capacity;
++	int headroom_ua;		/* -1 before the first reading */
++	int announced_ua;
+ };
+ 
+ static int mt6358_gauge_wait(struct mt6358_gauge *g, bool set)
+@@ -207,10 +229,35 @@ static int mt6358_gauge_voltage_uv(struct mt6358_gauge *g, int *uv)
+ 	return 0;
+ }
+ 
++/* Internal resistance of a new battery at the present temperature */
++static int mt6358_gauge_r_uohm(struct mt6358_gauge *g)
++{
++	int temp, pct;
++
++	if (!g->info->resist_table ||
++	    thermal_zone_get_temp(g->batt_tz, &temp))
++		return g->r_int_uohm;
++
++	pct = power_supply_temp2resist_simple(g->info->resist_table,
++					      g->info->resist_table_size,
++					      DIV_ROUND_CLOSEST(temp, 1000));
++	return pct > 0 ? g->r_int_uohm / 100 * pct : g->r_int_uohm;
++}
++
+ /* Open-circuit estimate: V - I x R (I > 0 charging) */
+-static int mt6358_gauge_ocv_uv(struct mt6358_gauge *g, int uv, s64 ua)
++static int mt6358_gauge_ocv_uv(int uv, s64 ua, int r_uohm)
+ {
+-	return uv - (int)div_s64(ua * g->r_int_uohm, 1000000);
++	return uv - (int)div_s64(ua * r_uohm, 1000000);
++}
++
++/* What the battery can give before it falls to the floor, in uA */
++static int mt6358_gauge_headroom_ua(int uv, s64 ua, int r_uohm)
++{
++	s64 r = max_t(s64, (s64)r_uohm + aging_uohm, 1);
++	s64 ocv = uv - div_s64(ua * r, 1000000);
++
++	return clamp_t(s64, div64_s64((ocv - HEADROOM_FLOOR_UV) * 1000000, r),
++		       0, HEADROOM_MAX_UA);
+ }
+ 
+ static int mt6358_gauge_ocv2pct(struct mt6358_gauge *g, int ocv_uv)
+@@ -272,7 +319,7 @@ static void mt6358_gauge_soc_update(struct mt6358_gauge *g)
+ {
+ 	bool done = mt6358_gauge_charger_status(g) == POWER_SUPPLY_STATUS_FULL;
+ 	s64 ua, car, rem;
+-	int uv, ocv, cap;
++	int uv, ocv, cap, r;
+ 	bool changed;
+ 
+ 	if (!READ_ONCE(g->ready))
+@@ -280,7 +327,8 @@ static void mt6358_gauge_soc_update(struct mt6358_gauge *g)
+ 	if (mt6358_gauge_read_ic(g, &ua, &car) ||
+ 	    mt6358_gauge_voltage_uv(g, &uv))
+ 		return;
+-	ocv = mt6358_gauge_ocv_uv(g, uv, ua);
++	r = mt6358_gauge_r_uohm(g);
++	ocv = mt6358_gauge_ocv_uv(uv, ua, r);
+ 
+ 	mutex_lock(&g->soc_lock);
+ 	if (done && !g->charger_done)
+@@ -301,6 +349,16 @@ static void mt6358_gauge_soc_update(struct mt6358_gauge *g)
+ 	cap = mt6358_gauge_capacity(g, rem);
+ 	changed = cap != g->last_capacity;
+ 	g->last_capacity = cap;
++
++	g->headroom_ua = mt6358_gauge_headroom_ua(uv, ua, r);
++	if (g->announced_ua < 0 ||
++	    abs(g->headroom_ua - g->announced_ua) >= HEADROOM_STEP_UA) {
++		/* Far above what the Cosmo can draw, only the way down matters */
++		if (g->headroom_ua < HEADROOM_MAX_UA / 2 ||
++		    g->announced_ua < HEADROOM_MAX_UA / 2)
++			changed = true;
++		g->announced_ua = g->headroom_ua;
++	}
+ 	mutex_unlock(&g->soc_lock);
+ 
+ 	if (changed)
+@@ -334,7 +392,7 @@ static int mt6358_gauge_soc_start(struct mt6358_gauge *g)
+ 			ret = mt6358_gauge_voltage_uv(g, &uv);
+ 		if (ret)
+ 			return ret;
+-		ocv[i] = mt6358_gauge_ocv_uv(g, uv, ua);
++		ocv[i] = mt6358_gauge_ocv_uv(uv, ua, mt6358_gauge_r_uohm(g));
+ 		if (i + 1 < SOC_START_SAMPLES)
+ 			msleep(20);
+ 	}
+@@ -343,7 +401,7 @@ static int mt6358_gauge_soc_start(struct mt6358_gauge *g)
+ 
+ 	mutex_lock(&g->soc_lock);
+ 	dev_info(g->dev, "start: OCV %d uV (V %d uV, I %lld uA, R %d uOhm)\n",
+-		 ocv[SOC_START_SAMPLES / 2], uv, ua, g->r_int_uohm);
++		 ocv[SOC_START_SAMPLES / 2], uv, ua, mt6358_gauge_r_uohm(g));
+ 	mt6358_gauge_anchor(g, (s64)g->full_uah * pct / 100, car, "OCV table");
+ 	g->last_capacity = mt6358_gauge_capacity(g, g->anchor_rem_uah);
+ 	WRITE_ONCE(g->ready, true);
+@@ -357,6 +415,7 @@ static enum power_supply_property mt6358_gauge_props[] = {
+ 	POWER_SUPPLY_PROP_TECHNOLOGY,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CURRENT_MAX,
+ 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_CHARGE_NOW,
+@@ -405,6 +464,11 @@ static int mt6358_gauge_get_property(struct power_supply *psy,
+ 			return ret;
+ 		val->intval = ua;
+ 		return 0;
++	case POWER_SUPPLY_PROP_CURRENT_MAX:
++		mutex_lock(&g->soc_lock);
++		val->intval = g->headroom_ua;
++		mutex_unlock(&g->soc_lock);
++		return val->intval < 0 ? -ENODATA : 0;
+ 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+ 		ret = mt6358_gauge_read_ic(g, NULL, &car);
+ 		if (ret)
+@@ -496,6 +560,8 @@ static int mt6358_gauge_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	g->dev = dev;
++	g->headroom_ua = -1;
++	g->announced_ua = -1;
+ 	g->map = chip->regmap;
+ 	ret = devm_mutex_init(dev, &g->lock);
+ 	if (!ret)
+@@ -578,7 +644,7 @@ static int mt6358_gauge_probe(struct platform_device *pdev)
+ 	 * counting in between.
+ 	 */
+ 	queue_delayed_work(system_freezable_wq, &g->soc_dwork,
+-			   msecs_to_jiffies(SOC_POLL_MS));
++			   msecs_to_jiffies(500));
+ 	return 0;
+ }
+ 

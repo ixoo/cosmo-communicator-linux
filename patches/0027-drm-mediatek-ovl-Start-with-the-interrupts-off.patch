@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] drm/mediatek: ovl: Start with the interrupts off
+
+mtk_crtc registers its vblank callback for every component of a display
+path, but only enables the interrupt of the first one. The bootloader
+can leave the interrupt of another one on. On the Planet Computers Cosmo
+Communicator (MT6771, OVL0 -> OVL_2L0 -> RDMA0), OVL_2L0 interrupts for
+every frame all the time: 601 interrupts in 10 s, with 23 from OVL0.
+
+Whenever the vblank interrupt of OVL0 is on, each frame then counts
+twice, for DRM and for the timeout of the CMDQ commands, which is given
+in vblanks. Messages like "CMDQ execute command timeout" appear for
+commands that finish in time.
+
+Switch the interrupts off when the component starts, as RDMA does when
+it is probed. .enable_vblank() is only called later.
+
+diff --git a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+index efa19d02c..ab70a8b3b 100644
+--- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+@@ -261,6 +261,10 @@ void mtk_ovl_start(struct device *dev)
+ {
+ 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
+ 
++	/* The bootloader may have left interrupts on, .enable_vblank() comes later */
++	writel_relaxed(0x0, ovl->regs + DISP_REG_OVL_INTEN);
++	writel_relaxed(0x0, ovl->regs + DISP_REG_OVL_INTSTA);
++
+ 	if (ovl->data->smi_id_en) {
+ 		unsigned int reg;
+ 

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] ASoC: mediatek: mt8183: Give the DAI component its own
+ debugfs directory
+
+The AFE registers two components for the same device. Both ask for a
+debugfs directory with the device's name, so the second one fails:
+
+  debugfs: '11220000.clock-controller:audio-controller' already exists in 'cosmo'
+
+Set a debugfs prefix for the DAI component, as the MT8173 driver does.
+
+diff --git a/sound/soc/mediatek/mt8183/mt8183-afe-pcm.c b/sound/soc/mediatek/mt8183/mt8183-afe-pcm.c
+index 3460a191d..a9eb1d0f8 100644
+--- a/sound/soc/mediatek/mt8183/mt8183-afe-pcm.c
++++ b/sound/soc/mediatek/mt8183/mt8183-afe-pcm.c
+@@ -430,6 +430,9 @@ static const struct snd_soc_dapm_route mt8183_memif_routes[] = {
+ 
+ static const struct snd_soc_component_driver mt8183_afe_pcm_dai_component = {
+ 	.name = "mt8183-afe-pcm-dai",
++#ifdef CONFIG_DEBUG_FS
++	.debugfs_prefix = "dai",
++#endif
+ };
+ 
+ #define MT8183_MEMIF_BASE(_id, _en_reg, _fs_reg, _mono_reg)    \

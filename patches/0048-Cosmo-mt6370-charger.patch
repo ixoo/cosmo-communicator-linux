@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: mt6370 charger
+
+mt6370-charger: 7.4 allocates its workqueue itself; keep the port's lock
+and freezable queue there. 7.4 numbers cooling devices, this one has a
+single one.
+
+diff --git a/drivers/power/supply/mt6370-charger.c b/drivers/power/supply/mt6370-charger.c
+index e924a8c9b..119bcce0d 100644
+--- a/drivers/power/supply/mt6370-charger.c
++++ b/drivers/power/supply/mt6370-charger.c
+@@ -1888,6 +1888,10 @@ static int mt6370_chg_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Failed to init OTG regulator\n");
+ 
++	ret = devm_mutex_init(dev, &priv->policy_lock);
++	if (ret)
++		return ret;
++
+ 	ret = mt6370_chg_init_psy(priv);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Failed to init psy\n");
+@@ -1898,7 +1902,9 @@ static int mt6370_chg_probe(struct platform_device *pdev)
+ 
+ 	priv->attach = MT6370_ATTACH_STAT_DETACH;
+ 
+-	priv->wq = devm_alloc_ordered_workqueue(dev, "%s", 0, dev_name(priv->dev));
++	priv->wq = devm_alloc_ordered_workqueue(dev, "%s",
++						WQ_FREEZABLE | WQ_MEM_RECLAIM,
++						dev_name(priv->dev));
+ 	if (!priv->wq)
+ 		return -ENOMEM;
+ 
+@@ -1957,8 +1963,8 @@ static int mt6370_chg_probe(struct platform_device *pdev)
+ 	if (dev_of_node(dev)) {
+ 		struct thermal_cooling_device *cdev;
+ 
+-		cdev = devm_thermal_of_cooling_device_register(dev,
+-				dev_of_node(dev), "mt6370-charger", priv,
++		cdev = devm_thermal_of_cooling_device_register(dev, 0,
++				"mt6370-charger", priv,
+ 				&mt6370_cool_ops);
+ 		if (IS_ERR(cdev))
+ 			dev_err(dev, "no heat limit: cooling device failed: %ld\n",

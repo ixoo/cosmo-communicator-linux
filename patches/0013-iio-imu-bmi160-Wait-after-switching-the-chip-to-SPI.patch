@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] iio: imu: bmi160: Wait after switching the chip to SPI
+
+After a soft reset the chip starts in I2C mode, and the dummy read
+switches it to SPI. The driver goes on at once. On the Planet Computers
+Cosmo Communicator the chip ID then reads 0xff, and the command that
+starts the accelerometer is often lost, so it reads 0 until the driver is
+bound again.
+
+Measured on the Cosmo at 8 MHz, with Linux 6.18: without a wait, 5 of 5
+starts read a wrong ID and 3 left the accelerometer at 0. With 100 us,
+2 of 3 read a wrong ID. With 200 us and more, all 14 starts were good.
+A longer wait after the reset does not help.
+
+Wait 500 us after the dummy read.
+
+Fixes: 77c4ad2d6a9b ("iio: imu: Add initial support for Bosch BMI160")
+
+diff --git a/drivers/iio/imu/bmi160/bmi160_core.c b/drivers/iio/imu/bmi160/bmi160_core.c
+index 1e73a7f1f..139add42f 100644
+--- a/drivers/iio/imu/bmi160/bmi160_core.c
++++ b/drivers/iio/imu/bmi160/bmi160_core.c
+@@ -95,6 +95,7 @@
+ #define BMI160_ACCEL_PMU_MIN_USLEEP	3800
+ #define BMI160_GYRO_PMU_MIN_USLEEP	80000
+ #define BMI160_SOFTRESET_USLEEP		1000
++#define BMI160_SPI_SWITCH_USLEEP	500
+ 
+ #define BMI160_CHANNEL(_type, _axis, _index) {			\
+ 	.type = _type,						\
+@@ -731,6 +732,10 @@ static int bmi160_chip_init(struct bmi160_data *data, bool use_spi)
+ 		ret = regmap_read(data->regmap, BMI160_REG_DUMMY, &val);
+ 		if (ret)
+ 			goto disable_regulator;
++
++		/* The chip answers 0xff and ignores writes until it has switched */
++		usleep_range(BMI160_SPI_SWITCH_USLEEP,
++			     BMI160_SPI_SWITCH_USLEEP + 100);
+ 	}
+ 
+ 	ret = regmap_read(data->regmap, BMI160_REG_CHIP_ID, &val);

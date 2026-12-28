@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] dt-bindings: watchdog: mediatek,mtk-wdt: Add restart priority
+
+The watchdog can restart the system. On some devices the firmware's PSCI
+SYSTEM_RESET never returns, so the watchdog has to be tried before it.
+Allow the generic priority property of restart handlers.
+
+diff --git a/Documentation/devicetree/bindings/watchdog/mediatek,mtk-wdt.yaml b/Documentation/devicetree/bindings/watchdog/mediatek,mtk-wdt.yaml
+index f9b725592..05789673f 100644
+--- a/Documentation/devicetree/bindings/watchdog/mediatek,mtk-wdt.yaml
++++ b/Documentation/devicetree/bindings/watchdog/mediatek,mtk-wdt.yaml
+@@ -15,6 +15,7 @@ description:
+ 
+ allOf:
+   - $ref: watchdog.yaml#
++  - $ref: /schemas/power/reset/restart-handler.yaml#
+ 
+ properties:
+   compatible:
+@@ -69,6 +70,9 @@ properties:
+   '#reset-cells':
+     const: 1
+ 
++  priority:
++    default: 128
++
+ required:
+   - compatible
+   - reg

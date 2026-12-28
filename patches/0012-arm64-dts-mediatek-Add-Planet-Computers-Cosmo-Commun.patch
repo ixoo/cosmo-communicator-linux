@@ -1,0 +1,391 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atzero <atzandrew@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] arm64: dts: mediatek: Add Planet Computers Cosmo Communicator
+
+Add a first board file: all eight cores, eMMC, microSD, USB device mode
+on the left port, the power and side keys, restart, the crash log, and the
+bootloader's picture as a console.
+
+CPU voltages, power domains and the display follow later. Until then the
+nodes that would disturb the bootloader's running display are disabled.
+
+diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
+index a86fb313b..4856c9755 100644
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt2712-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6755-evb.dtb
++dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-planet-cosmo-communicator.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6779-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-evb.dtb
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-planet-cosmo-communicator.dts b/arch/arm64/boot/dts/mediatek/mt6771-planet-cosmo-communicator.dts
+new file mode 100644
+index 000000000..1e416fa4e
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-planet-cosmo-communicator.dts
+@@ -0,0 +1,361 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Planet Computers Cosmo Communicator (MediaTek MT6771 / Helio P70)
++ *
++ * The MT6771 shares the MT8183's register map, pins and clocks.
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include "mt8183.dtsi"
++#include "mt6358.dtsi"
++
++/ {
++	model = "Planet Computers Cosmo Communicator";
++	chassis-type = "handset";
++	compatible = "planet,cosmo-communicator", "mediatek,mt6771",
++		     "mediatek,mt8183";
++
++	aliases {
++		mmc0 = &mmc0;
++		mmc1 = &mmc1;
++		serial0 = &uart0;
++	};
++
++	chosen {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		stdout-path = "serial0:921600n8";
++
++		/* The bootloader's picture. It reserves this memory itself. */
++		framebuffer@7df70000 {
++			compatible = "simple-framebuffer";
++			reg = <0 0x7df70000 0 0x8f7000>;
++			width = <1080>;
++			height = <2160>;
++			stride = <4352>;
++			format = "a8r8g8b8";
++		};
++	};
++
++	memory@40000000 {
++		device_type = "memory";
++		reg = <0 0x40000000 1 0x80000000>;
++	};
++
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		scp_mem_reserved: memory@50000000 {
++			compatible = "shared-dma-pool";
++			reg = <0 0x50000000 0 0x2900000>;
++			no-map;
++		};
++
++		/* Same place and layout as the vendor kernel */
++		ramoops@54410000 {
++			compatible = "ramoops";
++			reg = <0 0x54410000 0 0xe0000>;
++			record-size = <0x1000>;
++			console-size = <0x40000>;
++			ftrace-size = <0x1000>;
++			pmsg-size = <0x10000>;
++		};
++	};
++};
++
++/*
++ * The firmware only wakes a core from idle once the SSPM has been set up,
++ * which nothing does yet.
++ */
++&cpu0 {
++	/delete-property/ cpu-idle-states;
++};
++
++&cpu1 {
++	/delete-property/ cpu-idle-states;
++};
++
++&cpu2 {
++	/delete-property/ cpu-idle-states;
++};
++
++&cpu3 {
++	/delete-property/ cpu-idle-states;
++};
++
++&cpu4 {
++	/delete-property/ cpu-idle-states;
++};
++
++&cpu5 {
++	/delete-property/ cpu-idle-states;
++};
++
++&cpu6 {
++	/delete-property/ cpu-idle-states;
++};
++
++&cpu7 {
++	/delete-property/ cpu-idle-states;
++};
++
++/* The MT6771 needs its own voltages, and no CPU supply is described yet */
++&cci {
++	status = "disabled";
++};
++
++&svs {
++	status = "disabled";
++};
++
++/*
++ * The bootloader leaves the display running, reading memory directly. Keep
++ * the power domains, display clocks and IOMMU away from it until the display
++ * is described.
++ */
++&gpu {
++	status = "disabled";
++};
++
++&iommu {
++	status = "disabled";
++};
++
++&mmsys {
++	status = "disabled";
++};
++
++&pwm0 {
++	status = "disabled";
++};
++
++&spm {
++	status = "disabled";
++};
++
++&mmc0 {
++	pinctrl-names = "default", "state_uhs";
++	pinctrl-0 = <&mmc0_pins_default>;
++	pinctrl-1 = <&mmc0_pins_uhs>;
++	assigned-clocks = <&topckgen CLK_TOP_MUX_MSDC50_0>;
++	assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_CK>;
++	bus-width = <8>;
++	max-frequency = <200000000>;
++	cap-mmc-highspeed;
++	cap-mmc-hw-reset;
++	mmc-hs200-1_8v;
++	mmc-hs400-1_8v;
++	mediatek,hs400-ds-dly3 = <20>;
++	no-sd;
++	no-sdio;
++	non-removable;
++	vmmc-supply = <&mt6358_vemc_reg>;
++	vqmmc-supply = <&mt6358_vio18_reg>;
++	status = "okay";
++};
++
++&mmc1 {
++	pinctrl-names = "default", "state_uhs";
++	pinctrl-0 = <&mmc1_pins_default>;
++	pinctrl-1 = <&mmc1_pins_uhs>;
++	assigned-clocks = <&topckgen CLK_TOP_MUX_MSDC30_1>;
++	assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_D2>;
++	bus-width = <4>;
++	max-frequency = <200000000>;
++	cap-sd-highspeed;
++	cd-gpios = <&pio 3 GPIO_ACTIVE_HIGH>;
++	no-mmc;
++	no-sdio;
++	sd-uhs-sdr12;
++	sd-uhs-sdr25;
++	sd-uhs-sdr50;
++	sd-uhs-sdr104;
++	sd-uhs-ddr50;
++	vmmc-supply = <&mt6358_vmch_reg>;
++	vqmmc-supply = <&mt6358_vmc_reg>;
++	status = "okay";
++};
++
++&mt6358_vemc_reg {
++	regulator-min-microvolt = <3000000>;
++	regulator-max-microvolt = <3000000>;
++};
++
++&mt6358_vmc_reg {
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <3000000>;
++};
++
++&mt6358_vmch_reg {
++	regulator-min-microvolt = <3000000>;
++	regulator-max-microvolt = <3000000>;
++};
++
++&mt6358keys {
++	/* Holding the power key for about 8 seconds resets, as on the vendor kernel */
++	mediatek,long-press-mode = <1>;
++	power-off-time-sec = <1>;
++
++	home {
++		/* Silver key on the side */
++		linux,keycodes = <KEY_PROG1>;
++	};
++};
++
++/* The clock is shared with Planet's systems */
++&mt6358rtc {
++	mediatek,rtc-year-base-1968;
++};
++
++&pio {
++	mmc0_pins_default: mmc0-default-pins {
++		pins-cmd-dat {
++			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
++				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
++				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
++				 <PINMUX_GPIO132__FUNC_MSDC0_DAT3>,
++				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
++				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
++				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
++				 <PINMUX_GPIO130__FUNC_MSDC0_DAT7>,
++				 <PINMUX_GPIO122__FUNC_MSDC0_CMD>;
++			drive-strength = <MTK_DRIVE_14mA>;
++			input-enable;
++			mediatek,pull-up-adv = <1>;
++		};
++
++		pins-clk {
++			pinmux = <PINMUX_GPIO124__FUNC_MSDC0_CLK>;
++			drive-strength = <MTK_DRIVE_14mA>;
++			mediatek,pull-down-adv = <2>;
++		};
++
++		pins-rst {
++			pinmux = <PINMUX_GPIO133__FUNC_MSDC0_RSTB>;
++			drive-strength = <MTK_DRIVE_14mA>;
++			mediatek,pull-down-adv = <1>;
++		};
++	};
++
++	mmc0_pins_uhs: mmc0-uhs-pins {
++		pins-cmd-dat {
++			pinmux = <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
++				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
++				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
++				 <PINMUX_GPIO132__FUNC_MSDC0_DAT3>,
++				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
++				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
++				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
++				 <PINMUX_GPIO130__FUNC_MSDC0_DAT7>,
++				 <PINMUX_GPIO122__FUNC_MSDC0_CMD>;
++			drive-strength = <MTK_DRIVE_14mA>;
++			input-enable;
++			mediatek,pull-up-adv = <1>;
++		};
++
++		pins-clk {
++			pinmux = <PINMUX_GPIO124__FUNC_MSDC0_CLK>;
++			drive-strength = <MTK_DRIVE_14mA>;
++			mediatek,pull-down-adv = <2>;
++		};
++
++		pins-ds {
++			pinmux = <PINMUX_GPIO131__FUNC_MSDC0_DSL>;
++			drive-strength = <MTK_DRIVE_14mA>;
++			mediatek,pull-down-adv = <2>;
++		};
++
++		pins-rst {
++			pinmux = <PINMUX_GPIO133__FUNC_MSDC0_RSTB>;
++			drive-strength = <MTK_DRIVE_14mA>;
++			mediatek,pull-down-adv = <1>;
++		};
++	};
++
++	mmc1_pins_default: mmc1-default-pins {
++		pins-cmd-dat {
++			pinmux = <PINMUX_GPIO31__FUNC_MSDC1_CMD>,
++				 <PINMUX_GPIO32__FUNC_MSDC1_DAT0>,
++				 <PINMUX_GPIO34__FUNC_MSDC1_DAT1>,
++				 <PINMUX_GPIO33__FUNC_MSDC1_DAT2>,
++				 <PINMUX_GPIO30__FUNC_MSDC1_DAT3>;
++			drive-strength = <MTK_DRIVE_8mA>;
++			input-enable;
++			mediatek,pull-up-adv = <2>;
++		};
++
++		pins-clk {
++			pinmux = <PINMUX_GPIO29__FUNC_MSDC1_CLK>;
++			drive-strength = <MTK_DRIVE_8mA>;
++			input-enable;
++			mediatek,pull-down-adv = <2>;
++		};
++	};
++
++	mmc1_pins_uhs: mmc1-uhs-pins {
++		pins-cmd-dat {
++			pinmux = <PINMUX_GPIO31__FUNC_MSDC1_CMD>,
++				 <PINMUX_GPIO32__FUNC_MSDC1_DAT0>,
++				 <PINMUX_GPIO34__FUNC_MSDC1_DAT1>,
++				 <PINMUX_GPIO33__FUNC_MSDC1_DAT2>,
++				 <PINMUX_GPIO30__FUNC_MSDC1_DAT3>;
++			drive-strength = <MTK_DRIVE_8mA>;
++			input-enable;
++			mediatek,pull-up-adv = <2>;
++		};
++
++		pins-clk {
++			pinmux = <PINMUX_GPIO29__FUNC_MSDC1_CLK>;
++			drive-strength = <MTK_DRIVE_8mA>;
++			input-enable;
++			mediatek,pull-down-adv = <2>;
++		};
++	};
++
++	uart0_pins: uart0-pins {
++		pins-rx {
++			pinmux = <PINMUX_GPIO95__FUNC_URXD0>;
++			input-enable;
++			bias-pull-up;
++		};
++
++		pins-tx {
++			pinmux = <PINMUX_GPIO96__FUNC_UTXD0>;
++		};
++	};
++};
++
++&pmic {
++	interrupts-extended = <&pio 182 IRQ_TYPE_LEVEL_HIGH>;
++};
++
++/* Left USB-C port, USB 2.0 only */
++&ssusb {
++	dr_mode = "peripheral";
++	maximum-speed = "high-speed";
++	mediatek,u3p-dis-msk = <0x1>;
++	vusb33-supply = <&mt6358_vusb_reg>;
++	status = "okay";
++};
++
++&u2port0 {
++	mediatek,force-session-valid;
++};
++
++&uart0 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart0_pins>;
++	status = "okay";
++};
++
++/* The firmware's PSCI reset never returns, so reset through the watchdog first */
++&watchdog {
++	priority = <192>;
++};

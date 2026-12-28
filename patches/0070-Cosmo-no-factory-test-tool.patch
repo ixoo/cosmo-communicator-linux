@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: no factory test tool
+
+Wi-Fi: without MediaTek's factory test tool. Its files say that they are
+confidential, so merge-port leaves them out.
+
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/Kbuild b/drivers/misc/mediatek-connectivity/wlan/gen3/Kbuild
+index 8ce0ed60d..26b7682ab 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/Kbuild
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/Kbuild
+@@ -18,7 +18,7 @@ wlan_drv_gen3-objs := common/dump.o common/wlan_lib.o common/wlan_oid.o common/w
+  nic/nic.o nic/nic_tx.o nic/nic_rx.o nic/nic_pwr_mgt.o nic/nic_rate.o nic/cmd_buf.o \
+  nic/que_mgt.o nic/nic_cmd_event.o nic/p2p_nic.o \
+  os/linux/gl_init.o os/linux/gl_kal.o os/linux/gl_bow.o os/linux/gl_wext.o os/linux/gl_wext_priv.o \
+- os/linux/gl_ate_agent.o os/linux/gl_qa_agent.o os/linux/gl_hook_api.o os/linux/gl_proc.o \
++ os/linux/gl_proc.o \
+  os/linux/gl_rst.o os/linux/gl_cfg80211.o os/linux/gl_vendor.o os/linux/platform.o \
+  os/linux/gl_p2p.o os/linux/gl_p2p_cfg80211.o os/linux/gl_p2p_init.o os/linux/gl_p2p_kal.o os/linux/gl_cfg80211_compat.o \
+  os/linux/hif/ahb_sdioLike/arm.o os/linux/hif/ahb_sdioLike/ahb.o \
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/include/config.h b/drivers/misc/mediatek-connectivity/wlan/gen3/include/config.h
+index 6a1117ac8..c04d71324 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/include/config.h
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/include/config.h
+@@ -122,7 +122,7 @@
+ #define CFG_SUPPORT_FCC_DYNAMIC_TX_PWR_ADJUST	0  /* Support FCC/CE Dynamic Tx Power Adjust */
+ 
+ /* Enable QA Tool Support */
+-#define CFG_SUPPORT_QA_TOOL			1
++#define CFG_SUPPORT_QA_TOOL			0
+ 
+ /* Enable TX BF Support */
+ #define CFG_SUPPORT_TX_BF			1
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/include/nic_cmd_event.h b/drivers/misc/mediatek-connectivity/wlan/gen3/include/nic_cmd_event.h
+index ee9e8c9f3..1f37d12c1 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/include/nic_cmd_event.h
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/include/nic_cmd_event.h
+@@ -35,7 +35,6 @@
+ ********************************************************************************
+ */
+ #include "gl_vendor.h"
+-#include "gl_qa_agent.h"
+ #include "cnm_scan.h"
+ 
+ /*******************************************************************************
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/include/precomp.h b/drivers/misc/mediatek-connectivity/wlan/gen3/include/precomp.h
+index 5f14c2b70..430c0d7b2 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/include/precomp.h
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/include/precomp.h
+@@ -215,7 +215,6 @@
+ #endif
+ 
+ #if CFG_SUPPORT_QA_TOOL
+-#include "gl_qa_agent.h"
+ #endif
+ 
+ #include "gl_rst.h"
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/nic/nic_cmd_event.c b/drivers/misc/mediatek-connectivity/wlan/gen3/nic/nic_cmd_event.c
+index 400f7b228..af08f2a3a 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/nic/nic_cmd_event.c
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/nic/nic_cmd_event.c
+@@ -34,7 +34,6 @@
+ ********************************************************************************
+ */
+ #include "precomp.h"
+-#include "gl_ate_agent.h"
+ 
+ #ifdef FW_CFG_SUPPORT
+ #include "fwcfg.h"
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_wext_priv.c b/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_wext_priv.c
+index a358e2a66..77f275a2b 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_wext_priv.c
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_wext_priv.c
+@@ -41,8 +41,6 @@
+ #endif
+ 
+ #if CFG_SUPPORT_QA_TOOL
+-#include "gl_ate_agent.h"
+-#include "gl_qa_agent.h"
+ /* extern UINT_16 g_u2DumpIndex; */
+ #endif
+ 

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: usb sleep while connected
+
+USB on the Cosmo: sleep with a computer connected, instead of refusing ("ip
+sleep failed").
+
+diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
+index 32976c3df..6d4fc00ea 100644
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -543,8 +543,19 @@ static int mtu3_suspend_common(struct device *dev, pm_message_t msg)
+ 	}
+ 
+ 	ret = wait_for_ip_sleep(ssusb);
+-	if (ret)
+-		goto sleep_err;
++	if (ret) {
++		/*
++		 * Cosmo (MT6771): the IP doesn't sleep in the device role while
++		 * a computer is connected. Hold it in reset instead, as deep
++		 * sleep leaves it anyway; mtu3_resume_common() sets it up again
++		 * and the computer sees a new connection.
++		 */
++		if (PMSG_IS_AUTO(msg) || ssusb->is_host)
++			goto sleep_err;
++		dev_info(dev, "holding the IP in reset during sleep\n");
++		mtu3_setbits(ssusb->ippc_base, U3D_SSUSB_IP_PW_CTRL0,
++			     SSUSB_IP_SW_RST);
++	}
+ 
+ 	ssusb_phy_power_off(ssusb);
+ 	clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);

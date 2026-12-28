@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atzero <atzandrew@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] mfd: mt6358: Fix the audio and misc interrupt status bits
+
+Bit 6 of TOP_INT_STATUS0 is XPP. AUD is bit 7 and MISC bit 8, as on the
+MT6357 and MT6359. Without the XPP entry a pending audio interrupt is
+looked up in the wrong group and never cleared, so the level-triggered
+PMIC interrupt fires without end once headset detection is used.
+
+Fixes: 2b91c28f2abd ("mfd: Add support for the MediaTek MT6358 PMIC")
+
+diff --git a/include/linux/mfd/mt6358/core.h b/include/linux/mfd/mt6358/core.h
+index 68578e201..c25e24221 100644
+--- a/include/linux/mfd/mt6358/core.h
++++ b/include/linux/mfd/mt6358/core.h
+@@ -32,6 +32,7 @@ enum mt6358_irq_top_status_shift {
+ 	MT6358_SCK_TOP,
+ 	MT6358_BM_TOP,
+ 	MT6358_HK_TOP,
++	MT6358_XPP_TOP,
+ 	MT6358_AUD_TOP,
+ 	MT6358_MISC_TOP,
+ };

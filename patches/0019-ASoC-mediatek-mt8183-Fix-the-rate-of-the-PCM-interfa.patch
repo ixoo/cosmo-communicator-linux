@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atzero <atzandrew@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] ASoC: mediatek: mt8183: Fix the rate of the PCM interfaces
+
+The PCM interfaces' rate field is 2 bits wide: 0 is 8 kHz, 1 is 16 kHz,
+2 is 32 kHz and 3 is 48 kHz. The driver writes the front end's general
+rate code there, which is 4 for 16 kHz, 8 for 32 kHz and 10 for 48 kHz.
+Those do not fit, so only 8 kHz works.
+
+Use the field's own codes.
+
+Fixes: a94aec035a12 ("ASoC: mediatek: mt8183: add platform driver")
+
+diff --git a/sound/soc/mediatek/mt8183/mt8183-dai-pcm.c b/sound/soc/mediatek/mt8183/mt8183-dai-pcm.c
+index 5049411e8..fa917b0a2 100644
+--- a/sound/soc/mediatek/mt8183/mt8183-dai-pcm.c
++++ b/sound/soc/mediatek/mt8183/mt8183-dai-pcm.c
+@@ -177,6 +177,27 @@ static const struct snd_soc_dapm_route mtk_dai_pcm_routes[] = {
+ 	{"PCM_2_PB_CH4", "DL1_CH1", "DL1"},
+ };
+ 
++/*
++ * The PCM interfaces' rate field has 2 bits and codes of its own, not those
++ * of mt8183_rate_transform().
++ */
++static unsigned int mtk_dai_pcm_rate(struct device *dev, unsigned int rate)
++{
++	switch (rate) {
++	case 8000:
++		return 0;
++	case 16000:
++		return 1;
++	case 32000:
++		return 2;
++	case 48000:
++		return 3;
++	default:
++		dev_warn(dev, "%s(), rate %u invalid, use 8 kHz\n", __func__, rate);
++		return 0;
++	}
++}
++
+ /* dai ops */
+ static int mtk_dai_pcm_hw_params(struct snd_pcm_substream *substream,
+ 				 struct snd_pcm_hw_params *params,
+@@ -186,7 +207,7 @@ static int mtk_dai_pcm_hw_params(struct snd_pcm_substream *substream,
+ 	struct snd_soc_dapm_widget *p = snd_soc_dai_get_widget_playback(dai);
+ 	struct snd_soc_dapm_widget *c = snd_soc_dai_get_widget_capture(dai);
+ 	unsigned int rate = params_rate(params);
+-	unsigned int rate_reg = mt8183_rate_transform(afe->dev, rate, dai->id);
++	unsigned int rate_reg = mtk_dai_pcm_rate(afe->dev, rate);
+ 	unsigned int pcm_con = 0;
+ 
+ 	dev_dbg(afe->dev, "%s(), id %d, stream %d, rate %d, rate_reg %d, widget active p %d, c %d\n",

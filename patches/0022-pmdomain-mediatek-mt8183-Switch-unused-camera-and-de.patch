@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] pmdomain: mediatek: mt8183: Switch unused camera and decoder
+ domains off
+
+The driver switches the camera domain on at probe, to get the hardware and
+the software in sync. Since genpd keeps such a domain on until all consumers
+of the provider have probed, it stays on forever if the camera driver isn't
+there, and so does its parent, the display domain. System suspend doesn't
+switch it off either, because no device is attached to it.
+
+The bootloader has no use for the camera or the video decoder, so nothing is
+lost by switching their domains off at the end of boot. Do that for both. The display
+domain still waits for its consumers: it may be showing the boot screen.
+
+On the Planet Computers Cosmo Communicator (MT6771) this lets the system
+sleep without the camera driver: its firmware must not be asked to sleep
+while the domain is on.
+
+diff --git a/drivers/pmdomain/mediatek/mt8183-pm-domains.h b/drivers/pmdomain/mediatek/mt8183-pm-domains.h
+index 8e29e5117..72889b0bc 100644
+--- a/drivers/pmdomain/mediatek/mt8183-pm-domains.h
++++ b/drivers/pmdomain/mediatek/mt8183-pm-domains.h
+@@ -144,6 +144,7 @@ static const struct scpsys_domain_data scpsys_domain_data_mt8183[] = {
+ 		.pwr_sta2nd_offs = 0x0184,
+ 		.sram_pdn_bits = GENMASK(9, 8),
+ 		.sram_pdn_ack_bits = GENMASK(13, 12),
++		.caps = MTK_SCPD_NO_STAY_ON,
+ 		.bp_cfg = {
+ 			BUS_PROT_WR(INFRA,
+ 				    MT8183_TOP_AXI_PROT_EN_MM_CAM,
+@@ -201,6 +202,7 @@ static const struct scpsys_domain_data scpsys_domain_data_mt8183[] = {
+ 		.pwr_sta2nd_offs = 0x0184,
+ 		.sram_pdn_bits = GENMASK(8, 8),
+ 		.sram_pdn_ack_bits = GENMASK(12, 12),
++		.caps = MTK_SCPD_NO_STAY_ON,
+ 		.bp_cfg = {
+ 			BUS_PROT_WR(SMI,
+ 				    MT8183_SMI_COMMON_SMI_CLAMP_VDEC,
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.c b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+index 6ec77ed0d..2592d5f79 100644
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -1002,6 +1002,9 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
+ 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_ACTIVE_WAKEUP))
+ 		pd->genpd.flags |= GENPD_FLAG_ACTIVE_WAKEUP;
+ 
++	if (MTK_SCPD_CAPS(pd, MTK_SCPD_NO_STAY_ON))
++		pd->genpd.flags |= GENPD_FLAG_NO_STAY_ON;
++
+ 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF))
+ 		pm_genpd_init(&pd->genpd, NULL, true);
+ 	else
+diff --git a/drivers/pmdomain/mediatek/mtk-pm-domains.h b/drivers/pmdomain/mediatek/mtk-pm-domains.h
+index 45da83e9d..86e387260 100644
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.h
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.h
+@@ -19,6 +19,8 @@
+ #define MTK_SCPD_INFRA_PWR_CTL		BIT(12)
+ #define MTK_SCPD_SIMPLE_PWRSEQ		BIT(13)
+ #define MTK_SCPD_MODEM_SECURE_PWRSEQ	BIT(14)
++/* switch off after boot if unused, without waiting for every consumer */
++#define MTK_SCPD_NO_STAY_ON		BIT(15)
+ #define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data ?		\
+ 					 (_scpd)->data->caps & (_x) :	\
+ 					 (_scpd)->hwv_data->caps & (_x))

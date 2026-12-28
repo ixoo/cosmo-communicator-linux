@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atzero <atzandrew@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] watchdog: mtk_wdt: Keep running across kexec
+
+Test aid, not for upstream. The test loop starts new kernels with kexec
+and relies on the watchdog to recover from one that hangs. From
+cosmo-linux618.
+
+diff --git a/drivers/watchdog/mtk_wdt.c b/drivers/watchdog/mtk_wdt.c
+index c72424f0c..0e1c5432f 100644
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -32,6 +32,7 @@
+ #include <linux/types.h>
+ #include <linux/watchdog.h>
+ #include <linux/interrupt.h>
++#include <linux/kexec.h>
+ #include <linux/stringify.h>
+ 
+ #define WDT_MAX_TIMEOUT		31
+@@ -334,6 +335,10 @@ static int mtk_wdt_stop(struct watchdog_device *wdt_dev)
+ 	unsigned long flags;
+ 	u32 reg;
+ 
++	/* Test aid: a kernel that hangs after kexec still resets the board */
++	if (kexec_in_progress)
++		return 0;
++
+ 	spin_lock_irqsave(&mtk_wdt->lock, flags);
+ 	reg = readl(wdt_base + WDT_MODE);
+ 	reg &= ~WDT_MODE_EN;

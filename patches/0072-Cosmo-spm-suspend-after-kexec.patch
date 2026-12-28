@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: spm suspend after kexec
+
+Cosmo deep sleep after kexec: take over the running SPM program instead of
+giving up on it, and refuse to sleep until the sleep code is enabled.
+Falling back to PSCI SYSTEM_SUSPEND never woke up.
+
+diff --git a/drivers/soc/mediatek/cosmo-spm-suspend.c b/drivers/soc/mediatek/cosmo-spm-suspend.c
+index dd7c6a562..26e2c6d0a 100644
+--- a/drivers/soc/mediatek/cosmo-spm-suspend.c
++++ b/drivers/soc/mediatek/cosmo-spm-suspend.c
+@@ -33,8 +33,11 @@
+  *     Left out: CMD_3 (Vcore DVS table), SSPM QoS, mtk_rgu_cfg_dvfsrc.
+  * "enable" refuses unless both succeeded.
+  *
+- * Nothing changes until "enable" is written (1 = replace the suspend
+- * ops; reboot to go back). keep_wdt re-enables the TOPRGU watchdog for
++ * A kernel started by kexec finds the program running: the setup counts as
++ * done if DVFSRC still holds the values below.
++ *
++ * System suspend is refused until "enable" is written (1; reboot to go
++ * back): PSCI SYSTEM_SUSPEND, the default, doesn't wake. keep_wdt re-enables the TOPRGU watchdog for
+  * the sleep (mtk_wdt_suspend stopped it) as a second escape while the
+  * path is tested. Does nothing on other machines.
+  */
+@@ -64,6 +67,8 @@
+ #define VCOREFS_FLAG		0x8418	/* stock 0x8400 | DIS_VCORE_DVS | DIS_VCORE_DFS */
+ 
+ #define INFRACFG_AO_BASE	0x10001000
++#define INFRA1_CG_SET		0x88
++#define INFRA1_CG_CLR		0x8c
+ #define INFRA1_CG_STA		0x94
+ #define DVFSRC_CG		BIT(7)
+ #define DVFSRC_BASE		0x10012000
+@@ -348,22 +353,55 @@ static int __init spm_irq0_init(void)
+ 	return ret;
+ }
+ 
++/* The previous kernel's setup (kexec): is it all still there? */
++static int __init spm_dvfs_check(void __iomem *infra, void __iomem *dvfsrc)
++{
++	bool gated = readl(infra + INFRA1_CG_STA) & DVFSRC_CG;
++	int i, bad = 0;
++	u32 v;
++
++	if (gated) {	/* the unused clock was switched off after the setup */
++		writel(DVFSRC_CG, infra + INFRA1_CG_CLR);
++		readl(infra + INFRA1_CG_STA);
++		udelay(10);
++	}
++	for (i = 0; i < ARRAY_SIZE(dvfsrc_seq); i++) {
++		/* of two writes to one register, the last one counts */
++		if (i + 1 < ARRAY_SIZE(dvfsrc_seq) &&
++		    dvfsrc_seq[i + 1].off == dvfsrc_seq[i].off)
++			continue;
++		v = readl(dvfsrc + dvfsrc_seq[i].off);
++		if (v == dvfsrc_seq[i].val)
++			continue;
++		bad++;
++		pr_err("cosmo-spm-suspend: DVFSRC 0x%03x is 0x%08x, not 0x%08x\n",
++		       dvfsrc_seq[i].off, v, dvfsrc_seq[i].val);
++	}
++	pr_info("cosmo-spm-suspend: SPM program already running: PCM_REG15 0x%08x SW_FLAG 0x%08x SW_RSV_5 0x%08x, DVFSRC LEVEL 0x%08x clock %s, %d mismatches\n",
++		readl(spm + PCM_REG15_DATA), readl(spm + SPM_SW_FLAG),
++		readl(spm + SPM_SW_RSV_5), readl(dvfsrc + DVFSRC_LEVEL),
++		gated ? "off" : "on", bad);
++	if (gated)
++		writel(DVFSRC_CG, infra + INFRA1_CG_SET);
++	return bad ? -EBUSY : 0;
++}
++
+ static int __init spm_dvfs_start(void)
+ {
+ 	void __iomem *infra, *dvfsrc;
+ 	unsigned long r0, r1, r2;
+ 	int i, bad = 0, ret = 0;
+ 
+-	if (readl(spm + PCM_REG15_DATA)) {
+-		pr_err("cosmo-spm-suspend: PCM program already running\n");
+-		return -EBUSY;
+-	}
+ 	infra = ioremap(INFRACFG_AO_BASE, 0x100);
+ 	dvfsrc = ioremap(DVFSRC_BASE, 0x1000);
+ 	if (!infra || !dvfsrc) {
+ 		ret = -ENOMEM;
+ 		goto out;
+ 	}
++	if (readl(spm + PCM_REG15_DATA)) {
++		ret = spm_dvfs_check(infra, dvfsrc);
++		goto out;
++	}
+ 	if (readl(infra + INFRA1_CG_STA) & DVFSRC_CG) {
+ 		pr_err("cosmo-spm-suspend: DVFSRC clock off\n");
+ 		ret = -ENODEV;
+@@ -390,13 +428,18 @@ static int __init spm_dvfs_start(void)
+ 	return ret;
+ }
+ 
++static bool enabled;
++
++static int cosmo_spm_valid(suspend_state_t state)
++{
++	return enabled && suspend_valid_only_mem(state);
++}
++
+ static const struct platform_suspend_ops cosmo_spm_ops = {
+-	.valid = suspend_valid_only_mem,
++	.valid = cosmo_spm_valid,
+ 	.enter = cosmo_spm_enter,
+ };
+ 
+-static bool enabled;
+-
+ static int enable_set(const char *val, const struct kernel_param *kp)
+ {
+ 	bool on;
+@@ -411,7 +454,6 @@ static int enable_set(const char *val, const struct kernel_param *kp)
+ 		return -ENODEV;
+ 	}
+ 	if (on && !enabled) {
+-		suspend_set_ops(&cosmo_spm_ops);
+ 		enabled = true;
+ 		pr_info("cosmo-spm-suspend: stock suspend path enabled (flags 0x%x/0x%x, wake %u s, steps 0x%x, keep_wdt %d)\n",
+ 			flags, flags1, wake_s, steps, keep_wdt);
+@@ -429,6 +471,8 @@ static int __init cosmo_spm_suspend_init(void)
+ {
+ 	if (!of_machine_is_compatible("planet,cosmo-communicator"))
+ 		return 0;
++	/* From here "mem" is refused instead of sleeping without a wake-up */
++	suspend_set_ops(&cosmo_spm_ops);
+ 	rgu = ioremap(TOPRGU_BASE, 0x100);
+ 	spm = ioremap(SPM_BASE, 0x1000);
+ 	gicd = ioremap(GICD_BASE, 0x1000);

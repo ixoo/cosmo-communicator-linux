@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: wifi firmware open
+
+Wi-Fi on 7.4: open the firmware from the radio thread, and print errors.
+Kernel threads start in an empty file system now, so
+filp_open("/lib/firmware/...") found nothing.
+
+diff --git a/drivers/misc/mediatek-connectivity/include/wcn_compat.h b/drivers/misc/mediatek-connectivity/include/wcn_compat.h
+index e467f4669..1df5e9017 100644
+--- a/drivers/misc/mediatek-connectivity/include/wcn_compat.h
++++ b/drivers/misc/mediatek-connectivity/include/wcn_compat.h
+@@ -110,4 +110,21 @@ static inline char *wcn_strncpy(char *dst, const char *src, size_t len)
+ #include <linux/alarmtimer.h>
+ #define alarm_start_relative(alarm, start) alarm_start_timer(alarm, start, true)
+ 
++/*
++ * Kernel threads no longer see the root file system (7.4): their paths start
++ * in an empty one. The radio thread opens the Wi-Fi firmware by path, so look
++ * it up from where init does.
++ */
++#include <linux/fs.h>
++#include <linux/fs_struct.h>
++static inline struct file *wcn_filp_open(const char *path, int flags, umode_t mode)
++{
++	if (!(current->flags & PF_KTHREAD))
++		return filp_open(path, flags, mode);
++
++	scoped_with_init_fs()
++		return filp_open(path, flags, mode);
++	unreachable();
++}
++
+ #endif /* _WCN_COMPAT_H */
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/include/debug.h b/drivers/misc/mediatek-connectivity/wlan/gen3/include/debug.h
+index d06db32bc..a7727b150 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/include/debug.h
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/include/debug.h
+@@ -232,9 +232,17 @@ enum DRV_STATUS_T {
+  * #endif
+  */
+ 
+-#if DBG_DISABLE_ALL_LOG
+-#define DBGLOG(_Module, _Class, _Fmt, ...) do { } while (false)
+-#define DBGLOG_LIMITED(_Module, _Class, _Fmt, ...) do { } while (false)
++#if DBG_DISABLE_ALL_LOG	/* all but errors: a failed start must say why */
++#define DBGLOG(_Module, _Class, _Fmt, ...) \
++	do { \
++		if (DBG_CLASS_##_Class & DBG_CLASS_ERROR) \
++			LOG_FUNC("%s:(" #_Module " " #_Class ") " _Fmt, __func__, ##__VA_ARGS__); \
++	} while (0)
++#define DBGLOG_LIMITED(_Module, _Class, _Fmt, ...) \
++	do { \
++		if (DBG_CLASS_##_Class & DBG_CLASS_ERROR) \
++			LOG_FUNC_LIMITED("%s:(" #_Module " " #_Class ") " _Fmt, __func__, ##__VA_ARGS__); \
++	} while (0)
+ #define TOOL_PRINTLOG(_Module, _Class, _Fmt, ...) do { } while (false)
+ #define DBGLOG_MEM8(_Module, _Class, _StartAddr, _Length) do { } while (false)
+ #define DBGLOG_MEM32(_Module, _Class, _StartAddr, _Length) do { } while (false)
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_kal.c b/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_kal.c
+index 39fd45066..57a5856fd 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_kal.c
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_kal.c
+@@ -234,7 +234,7 @@ WLAN_STATUS kalFirmwareOpen(IN P_GLUE_INFO_T prGlueInfo)
+ 				    "%x", u2ChipID);
+ #endif
+ 
+-			filp = filp_open(aucFwName, O_RDONLY, 0);
++			filp = wcn_filp_open(aucFwName, O_RDONLY, 0);
+ 			if (IS_ERR(filp)) {
+ 				DBGLOG(INIT, TRACE, "Open FW image %s failed, filp[%p]\n",
+ 				       aucFwName, filp);
+@@ -4028,7 +4028,7 @@ struct file *kalFileOpen(const char *path, int flags, int rights)
+ 	struct file *filp = NULL;
+ 	int err = 0;
+ 
+-	filp = filp_open(path, flags, rights);	/* [port 6.18] no set_fs() */
++	filp = wcn_filp_open(path, flags, rights);	/* [port 6.18] no set_fs() */
+ 	if (IS_ERR(filp)) {
+ 		err = PTR_ERR(filp);
+ 		return NULL;

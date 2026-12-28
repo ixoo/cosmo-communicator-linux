@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atzero <atzandrew@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] backlight: mt6370: Clear PWM settings that are not wanted
+
+The driver uses the value it writes as the mask, so it can set PWM bits
+but never clear them. If the boot loader enabled the PWM input, it stays
+on without mediatek,bled-pwm-enable.
+
+Use the mask of all three fields.
+
+Fixes: e7647de058cb ("video: backlight: mt6370: Add MediaTek MT6370 support")
+
+diff --git a/drivers/video/backlight/mt6370-backlight.c b/drivers/video/backlight/mt6370-backlight.c
+index 1ba37c004..eadf3a775 100644
+--- a/drivers/video/backlight/mt6370-backlight.c
++++ b/drivers/video/backlight/mt6370-backlight.c
+@@ -156,7 +156,9 @@ static int mt6370_init_backlight_properties(struct mt6370_priv *priv,
+ 	}
+ 
+ 	ret = regmap_update_bits(priv->regmap, MT6370_REG_BL_PWM,
+-				 val, val);
++				 MT6370_BL_PWM_EN_MASK |
++				 MT6370_BL_PWM_HYS_EN_MASK |
++				 MT6370_BL_PWM_HYS_SEL_MASK, val);
+ 	if (ret)
+ 		return ret;
+ 

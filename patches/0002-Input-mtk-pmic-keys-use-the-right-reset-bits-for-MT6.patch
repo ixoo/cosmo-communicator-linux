@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: atzero <atzandrew@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Input: mtk-pmic-keys - use the right reset bits for MT6358
+
+The MT6358 has its long-press reset bits elsewhere in TOP_RST_MISC than
+the MT6397, whose layout the driver uses for it: the home key enable is
+bit 8, the power key enable bit 9 and the hold time bits 13:12.
+
+With the MT6397 layout, probing always clears bits 8 and 9, whatever the
+device tree asks for. A long press of the power key then no longer resets
+the device, which can leave a hung one with no way to restart.
+
+The layout is from the vendor kernel (upmu_hw.h). The change comes from the
+cosmo-linux618 port, which has used it on the Cosmo Communicator with 6.18.
+
+Fixes: 994673dc6657 ("Input: mtk-pmic-keys - add support for MT6358")
+
+diff --git a/drivers/input/keyboard/mtk-pmic-keys.c b/drivers/input/keyboard/mtk-pmic-keys.c
+index 6f14318f3..422a1f429 100644
+--- a/drivers/input/keyboard/mtk-pmic-keys.c
++++ b/drivers/input/keyboard/mtk-pmic-keys.c
+@@ -29,6 +29,10 @@
+ #define MTK_PMIC_MT6331_PWRKEY_RST	BIT(9)
+ #define MTK_PMIC_MT6331_HOMEKEY_RST	BIT(8)
+ 
++#define MTK_PMIC_MT6358_RST_DU_MASK	GENMASK(13, 12)
++#define MTK_PMIC_MT6358_PWRKEY_RST	BIT(9)
++#define MTK_PMIC_MT6358_HOMEKEY_RST	BIT(8)
++
+ #define MTK_PMIC_PWRKEY_INDEX	0
+ #define MTK_PMIC_HOMEKEY_INDEX	1
+ #define MTK_PMIC_MAX_KEY_COUNT	2
+@@ -110,13 +114,13 @@ static const struct mtk_pmic_regs mt6358_regs = {
+ 	.keys_regs[MTK_PMIC_PWRKEY_INDEX] =
+ 		MTK_PMIC_KEYS_REGS(MT6358_TOPSTATUS,
+ 				   0x2, MT6358_PSC_TOP_INT_CON0, 0x5,
+-				   MTK_PMIC_PWRKEY_RST),
++				   MTK_PMIC_MT6358_PWRKEY_RST),
+ 	.keys_regs[MTK_PMIC_HOMEKEY_INDEX] =
+ 		MTK_PMIC_KEYS_REGS(MT6358_TOPSTATUS,
+ 				   0x8, MT6358_PSC_TOP_INT_CON0, 0xa,
+-				   MTK_PMIC_HOMEKEY_RST),
++				   MTK_PMIC_MT6358_HOMEKEY_RST),
+ 	.pmic_rst_reg = MT6358_TOP_RST_MISC,
+-	.rst_lprst_mask = MTK_PMIC_RST_DU_MASK,
++	.rst_lprst_mask = MTK_PMIC_MT6358_RST_DU_MASK,
+ 	.key_release_irq = true,
+ };
+ 

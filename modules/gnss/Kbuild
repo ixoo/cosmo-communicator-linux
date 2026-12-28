@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0
+# Uses the vendor WMT core of cosmo-linux618, like its Bluetooth driver (bt/Kbuild there).
+WCN := $(srctree)/drivers/misc/mediatek-connectivity
+ccflags-y += -include $(WCN)/include/wcn_compat.h -I$(WCN)/include
+ccflags-y += -I$(WCN)/common/common_main/include -I$(WCN)/common/common_main/linux/include
+ccflags-y += -D WMT_IDC_SUPPORT=0 -D MTK_WCN_WMT_STP_EXP_SYMBOL_ABSTRACT
+obj-m += gnss-mt6771.o

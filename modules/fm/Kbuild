@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m += radio-mt6631.o
+C := $(srctree)/drivers/misc/mediatek-connectivity
+ccflags-y += -include $(C)/include/wcn_compat.h -I$(C)/include
+ccflags-y += -I$(C)/common/common_main/include -I$(C)/common/common_main/linux/include
+ccflags-y += -D WMT_IDC_SUPPORT=0 -D MTK_WCN_WMT_STP_EXP_SYMBOL_ABSTRACT

@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] watchdog: mtk_wdt: Keep running through system sleep
+
+Test aid, not for upstream. The driver stops the watchdog while devices
+suspend, so a sleep that fails before or after the firmware part leaves
+the board hung until someone restarts it by hand. Keep it running at its
+longest timeout instead, stop the kernel's own pings once suspend starts,
+and add a parameter to prove it with a hang on purpose.
+
+diff --git a/drivers/watchdog/mtk_wdt.c b/drivers/watchdog/mtk_wdt.c
+index 0e1c5432f..7cd77ade1 100644
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -73,6 +73,9 @@
+ #define MT7988_TOPRGU_SW_RST_NUM	24
+ 
+ static bool nowayout = WATCHDOG_NOWAYOUT;
++/* Test aid: hang on purpose while devices suspend (1) or resume (2) */
++static unsigned int hang_in_sleep;
++static bool keep_in_sleep = true;
+ static unsigned int timeout;
+ 
+ struct mtk_wdt_dev {
+@@ -562,6 +565,7 @@ static int mtk_wdt_probe(struct platform_device *pdev)
+ 	mtk_wdt_init(&mtk_wdt->wdt_dev);
+ 
+ 	watchdog_stop_on_reboot(&mtk_wdt->wdt_dev);
++	watchdog_stop_ping_on_suspend(&mtk_wdt->wdt_dev);
+ 	err = devm_watchdog_register_device(dev, &mtk_wdt->wdt_dev);
+ 	if (unlikely(err))
+ 		return err;
+@@ -575,13 +579,52 @@ static int mtk_wdt_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/*
++ * Test aid: leave the watchdog running through system sleep, at its longest
++ * timeout and without the bark interrupt, so that a failed sleep resets the
++ * board. A sleep must be shorter than WDT_MAX_TIMEOUT. mtk_wdt_resume() goes
++ * back to the normal settings.
++ */
++static void mtk_wdt_keep_in_sleep(struct mtk_wdt_dev *mtk_wdt)
++{
++	void __iomem *wdt_base = mtk_wdt->wdt_base;
++	unsigned long flags;
++	u32 reg;
++
++	spin_lock_irqsave(&mtk_wdt->lock, flags);
++	writel(WDT_LENGTH_TIMEOUT(WDT_MAX_TIMEOUT << 6) | WDT_LENGTH_KEY,
++	       wdt_base + WDT_LENGTH);
++	writel(WDT_RST_RELOAD, wdt_base + WDT_RST);
++	reg = readl(wdt_base + WDT_MODE);
++	reg &= ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN);
++	writel(reg | WDT_MODE_EN | WDT_MODE_KEY, wdt_base + WDT_MODE);
++	spin_unlock_irqrestore(&mtk_wdt->lock, flags);
++}
++
++static void mtk_wdt_test_hang(struct device *dev, unsigned int where)
++{
++	if (hang_in_sleep != where)
++		return;
++
++	dev_emerg(dev, "hanging on purpose, the watchdog should reset the board\n");
++	local_irq_disable();
++	while (1)
++		cpu_relax();
++}
++
+ static int mtk_wdt_suspend(struct device *dev)
+ {
+ 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
+ 
+ 	if (watchdog_active(&mtk_wdt->wdt_dev) ||
+-	    watchdog_hw_running(&mtk_wdt->wdt_dev))
+-		mtk_wdt_stop(&mtk_wdt->wdt_dev);
++	    watchdog_hw_running(&mtk_wdt->wdt_dev)) {
++		if (keep_in_sleep)
++			mtk_wdt_keep_in_sleep(mtk_wdt);
++		else
++			mtk_wdt_stop(&mtk_wdt->wdt_dev);
++	}
++
++	mtk_wdt_test_hang(dev, 1);
+ 
+ 	return 0;
+ }
+@@ -590,6 +633,8 @@ static int mtk_wdt_resume(struct device *dev)
+ {
+ 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
+ 
++	mtk_wdt_test_hang(dev, 2);
++
+ 	if (watchdog_active(&mtk_wdt->wdt_dev) ||
+ 	    watchdog_hw_running(&mtk_wdt->wdt_dev)) {
+ 		mtk_wdt_start(&mtk_wdt->wdt_dev);
+@@ -630,6 +675,12 @@ static struct platform_driver mtk_wdt_driver = {
+ 
+ module_platform_driver(mtk_wdt_driver);
+ 
++module_param(keep_in_sleep, bool, 0600);
++MODULE_PARM_DESC(keep_in_sleep, "Keep running through system sleep, which must then be short (default on)");
++
++module_param(hang_in_sleep, uint, 0600);
++MODULE_PARM_DESC(hang_in_sleep, "Test: hang while devices suspend (1) or resume (2)");
++
+ module_param(timeout, uint, 0);
+ MODULE_PARM_DESC(timeout, "Watchdog heartbeat in seconds");
+ 

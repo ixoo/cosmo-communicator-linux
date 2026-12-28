@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] usb: gadget: u_ether: Don't lose the queue at resume
+
+gether_resume() starts the transmit queue first and clears is_suspend
+afterwards. A packet that is sent in between finds the link suspended and
+stops the queue again, and nothing starts it until the next suspend and
+resume. netif_start_queue() also doesn't send what is waiting already.
+
+Clear is_suspend first and wake the queue afterwards. Leave the queue
+alone while the interface is down, or while no request is free, since
+tx_complete() wakes it then.
+
+diff --git a/drivers/usb/gadget/function/u_ether.c b/drivers/usb/gadget/function/u_ether.c
+index 2a9ae598e..c758145e7 100644
+--- a/drivers/usb/gadget/function/u_ether.c
++++ b/drivers/usb/gadget/function/u_ether.c
+@@ -1098,12 +1098,16 @@ void gether_resume(struct gether *link)
+ 	if (!dev)
+ 		return;
+ 
+-	if (netif_queue_stopped(dev->net))
+-		netif_start_queue(dev->net);
+-
++	/* Before the queue runs, or eth_start_xmit() stops it again for good */
+ 	spin_lock_irqsave(&dev->lock, flags);
+ 	link->is_suspend = false;
+ 	spin_unlock_irqrestore(&dev->lock, flags);
++
++	/* Without a free request, tx_complete() wakes the queue */
++	spin_lock_irqsave(&dev->req_lock, flags);
++	if (netif_running(dev->net) && !list_empty(&dev->tx_reqs))
++		netif_wake_queue(dev->net);
++	spin_unlock_irqrestore(&dev->req_lock, flags);
+ }
+ EXPORT_SYMBOL_GPL(gether_resume);
+ 

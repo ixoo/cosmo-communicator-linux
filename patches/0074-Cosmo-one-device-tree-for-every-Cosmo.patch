@@ -1,0 +1,793 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: one device tree for every Cosmo
+
+It describes the hardware of the Cosmo. cosmo-variants.c fits it at boot to the screen and the chip that the bootloader found.
+
+diff --git a/arch/arm64/boot/dts/mediatek/Makefile b/arch/arm64/boot/dts/mediatek/Makefile
+index 381683d08..6af348b7c 100644
+--- a/arch/arm64/boot/dts/mediatek/Makefile
++++ b/arch/arm64/boot/dts/mediatek/Makefile
+@@ -197,3 +197,4 @@ DTC_FLAGS_mt7988a-bananapi-bpi-r4-pro-8x := -@
+ DTC_FLAGS_mt8395-radxa-nio-12l := -@
+ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-cosmo-communicator-ssd2092-stockdtbo.dtb
+ DTC_FLAGS_mt6771-cosmo-communicator-ssd2092-stockdtbo := -@
++DTC_FLAGS_cosmo-full := -@
+diff --git a/arch/arm64/boot/dts/mediatek/cosmo-full.dts b/arch/arm64/boot/dts/mediatek/cosmo-full.dts
+new file mode 100644
+index 000000000..09724e902
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/cosmo-full.dts
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/* cosmo-linux618's device tree for a Cosmo with the NT36672 screen, and what is added to it here */
++#include "mt6771-cosmo-communicator.dts"
++#include "mt6771-cosmo-lk-stock-dtbo.dtsi"
++#include "mt6771-cosmo-cpu-voltages.dtsi"
++#include "mt6771-cosmo-nfc.dtsi"
++#include "mt6771-cosmo-gps.dtsi"
++#include "mt6771-cosmo-rear-camera.dtsi"
++#include "mt6771-cosmo-modem.dtsi"
++#include "mt6771-cosmo-video-decoder.dtsi"
++
++/* These were fixed in the port's drivers, patches/ reads them from here */
++&u2port0 {
++	mediatek,force-session-valid;
++};
++
++&watchdog {
++	priority = <192>;
++};
++
++/*
++ * The cover display's port, 115200 baud. 7.4 adds DMA to it, which nobody has
++ * tried here. Whether it was used depended on when the DMA driver was loaded.
++ */
++&uart1 {
++	/delete-property/ dmas;
++	/delete-property/ dma-names;
++};
++
++/*
++ * The battery's resistance by temperature, in percent of the 25 C value: medians
++ * of Planet's tables (mt6771_battery_table.dtsi: 113, 178, 714 and 1128 mOhm).
++ */
++&cosmo_battery {
++	resistance-temp-table = <50 64>, <25 100>, <0 402>, <(-10) 635>;
++	/*
++	 * The vendor's profiles for four temperatures, each to its own 3.4 V and
++	 * resampled every 5 %, as the 25 C one in the base file
++	 */
++	ocv-capacity-celsius = <(-10) 0 25 50>;
++	ocv-capacity-table-0 = <4370300 100>, <4276419 95>, <4208618 90>, <4150905 85>,
++		<4099591 80>, <4040921 75>, <3968842 70>, <3923575 65>,
++		<3888709 60>, <3857061 55>, <3830314 50>, <3808811 45>,
++		<3794232 40>, <3783416 35>, <3772840 30>, <3760981 25>,
++		<3744275 20>, <3721597 15>, <3695991 10>, <3663966 5>,
++		<3400000 0>;
++	ocv-capacity-table-1 = <4366300 100>, <4286852 95>, <4224075 90>, <4167861 85>,
++		<4112892 80>, <4067377 75>, <3992881 70>, <3939335 65>,
++		<3902082 60>, <3867113 55>, <3838521 50>, <3815504 45>,
++		<3797639 40>, <3786372 35>, <3777313 30>, <3766602 25>,
++		<3750072 20>, <3725029 15>, <3697003 10>, <3669664 5>,
++		<3400000 0>;
++	ocv-capacity-table-2 = <4364700 100>, <4307738 95>, <4250257 90>,
++		<4193951 85>, <4139579 80>, <4085569 75>, <4041962 70>,
++		<3975218 65>, <3942225 60>, <3888570 55>, <3854918 50>,
++		<3829530 45>, <3809101 40>, <3792343 35>, <3777941 30>,
++		<3760051 25>, <3741748 20>, <3717371 15>, <3689590 10>,
++		<3677794 5>, <3400000 0>;
++	ocv-capacity-table-3 = <4325700 100>, <4270138 95>, <4215172 90>, <4161776 85>,
++		<4109918 80>, <4060865 75>, <4013696 70>, <3974128 65>,
++		<3923569 60>, <3878096 55>, <3849420 50>, <3825939 45>,
++		<3806353 40>, <3790248 35>, <3770777 30>, <3744316 25>,
++		<3724921 20>, <3700651 15>, <3676943 10>, <3665039 5>,
++		<3400000 0>;
++};
++
++/*
++ * Both screens in one tree. cosmo-variants.c switches to the SSD2092 where the
++ * bootloader reports it. Touch values from mt6771-cosmo-communicator-ssd2092.dts.
++ */
++&pio {
++	touch_rst_pins: touch-rst-pins {
++		pins-reset {
++			pinmux = <PINMUX_GPIO156__FUNC_GPIO156>;
++			output-high;
++		};
++	};
++};
++
++&i2c0 {
++	touchscreen@53 {
++		compatible = "solomon,ssd2092-touch";
++		reg = <0x53>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&touch_int_pins &touch_rst_pins>;
++		interrupts-extended = <&pio 9 IRQ_TYPE_EDGE_FALLING>;
++		irq-gpios = <&pio 9 GPIO_ACTIVE_LOW>;
++		reset-gpios = <&pio 156 GPIO_ACTIVE_LOW>;
++		touchscreen-size-x = <1080>;
++		touchscreen-size-y = <2160>;
++		touchscreen-inverted-x;
++		touchscreen-inverted-y;
++		status = "disabled";
++	};
++};
++
++/* Chips of another speed grade need up to 1.05 V here, see cosmo-variants.c */
++&mt6358_vproc12_reg {
++	regulator-max-microvolt = <1050000>;
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-cosmo-cpu-voltages.dtsi b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-cpu-voltages.dtsi
+new file mode 100644
+index 000000000..e3e0b22df
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-cpu-voltages.dtsi
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR MIT) */
++/*
++ * A73 voltages that the vendor's kernel uses on a Cosmo where they are higher
++ * than in cosmo-linux618. Constant from 35 to 79 C there. cosmo-variants.c
++ * raises them further, to what any chip of the same speed grade can need.
++ */
++&{/opp-table-cosmo-cluster1/opp-793000000} { opp-microvolt = <718750>; };
++&{/opp-table-cosmo-cluster1/opp-910000000} { opp-microvolt = <743750>; };
++&{/opp-table-cosmo-cluster1/opp-1014000000} { opp-microvolt = <775000>; };
++&{/opp-table-cosmo-cluster1/opp-1131000000} { opp-microvolt = <800000>; };
++&{/opp-table-cosmo-cluster1/opp-1248000000} { opp-microvolt = <831250>; };
++&{/opp-table-cosmo-cluster1/opp-1326000000} { opp-microvolt = <843750>; };
++&{/opp-table-cosmo-cluster1/opp-1417000000} { opp-microvolt = <868750>; };
++&{/opp-table-cosmo-cluster1/opp-1508000000} { opp-microvolt = <887500>; };
++&{/opp-table-cosmo-cluster1/opp-1586000000} { opp-microvolt = <906250>; };
++&{/opp-table-cosmo-cluster1/opp-1651000000} { opp-microvolt = <918750>; };
++&{/opp-table-cosmo-cluster1/opp-1716000000} { opp-microvolt = <937500>; };
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-cosmo-gps.dtsi b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-gps.dtsi
+new file mode 100644
+index 000000000..d73d5ec4c
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-gps.dtsi
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR MIT) */
++/* GPS receiver in the connectivity chip. GPIO155 switches its aerial amplifier, as in Planet's device tree. */
++&{/} {
++	gnss {
++		compatible = "mediatek,mt6771-gnss";
++		lna-gpios = <&{/soc/pinctrl@10005000} 155 0>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-cosmo-modem.dtsi b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-modem.dtsi
+new file mode 100644
+index 000000000..ca4cb4e06
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-modem.dtsi
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR MIT) */
++/*
++ * Built-in modem, for kernel/modem. Mailbox registers, interrupts and clocks
++ * as in the mdcldma node of Planet's device tree. Clock numbers are those of
++ * dt-bindings/clock/mt8183-clk.h: CCIF_AP, CCIF_MD, CCIF1_AP, CCIF1_MD,
++ * CCIF2_AP, CCIF2_MD, CLDMA_BCLK. The modem asks for readings of three inputs
++ * of the converter, among them the temperature next to its radio. The last two
++ * register blocks and the last interrupt are the mobile data engine (CLDMA).
++ */
++&{/soc} {
++	modem@10209000 {
++		compatible = "mediatek,mt6771-md1";
++		reg = <0 0x10209000 0 0x1000>, <0 0x1020a000 0 0x1000>,
++		      <0 0x10014000 0 0x1000>, <0 0x1021b000 0 0x1000>;
++		interrupts = <0 151 8>, <0 152 8>, <0 283 2>,
++			     <0 173 4>;
++		clocks = <&{/soc/syscon@10001000} 45>, <&{/soc/syscon@10001000} 48>,
++			 <&{/soc/syscon@10001000} 37>, <&{/soc/syscon@10001000} 38>,
++			 <&{/soc/syscon@10001000} 92>, <&{/soc/syscon@10001000} 93>,
++			 <&{/soc/syscon@10001000} 54>;
++		io-channels = <&{/soc/auxadc@11001000} 0>,
++			      <&{/soc/auxadc@11001000} 1>,
++			      <&{/soc/auxadc@11001000} 2>;
++		io-channel-names = "adc0", "adc1", "adc2";
++		mediatek,scpsys = <&{/soc/syscon@10006000}>;
++		mediatek,infracfg = <&{/soc/syscon@10001000}>;
++		mediatek,topckgen = <&{/soc/syscon@10000000}>;
++		mediatek,apmixedsys = <&{/soc/syscon@1000c000}>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-cosmo-nfc.dtsi b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-nfc.dtsi
+new file mode 100644
+index 000000000..dce1e89e7
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-nfc.dtsi
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR MIT) */
++/*
++ * NFC chip on i2c3. Planet's device tree calls it pn544, its settings and
++ * firmware are for the PN553, an NCI chip. GPIOs as in Planet's device tree.
++ */
++&{/soc/i2c@1100f000} {
++	nfc@28 {
++		compatible = "nxp,nxp-nci-i2c";
++		reg = <0x28>;
++		interrupts-extended = <&{/soc/pinctrl@10005000} 71 4>;
++		enable-gpios = <&{/soc/pinctrl@10005000} 72 0>;
++		firmware-gpios = <&{/soc/pinctrl@10005000} 73 0>;
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-cosmo-rear-camera.dtsi b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-rear-camera.dtsi
+new file mode 100644
+index 000000000..79c688566
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-rear-camera.dtsi
+@@ -0,0 +1,137 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR MIT) */
++/*
++ * Rear camera (Samsung S5K2X7) on i2c2 and camera port 0, and its flash LED.
++ * Wiring and voltages as in Planet's k71v1_64_bsp.dts, k71v1_64_bsp.dws and
++ * imgsensor_cfg_table.c. Plain numbers, so that dtc can read this
++ * file without the C preprocessor.
++ */
++&{/} {
++	/* A fixed 1.0 V regulator for the sensor's core, switched by GPIO 91 */
++	cam0_vddd: regulator-cam0-vddd {
++		compatible = "regulator-fixed";
++		regulator-name = "cam0-vddd";
++		regulator-min-microvolt = <1000000>;
++		regulator-max-microvolt = <1000000>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam0_vddd_pins>;
++		gpio = <&{/soc/pinctrl@10005000} 91 0>;
++		enable-active-high;
++	};
++};
++
++&{/soc/pwrap@1000d000/pmic/regulators/ldo_vcama2} {
++	regulator-min-microvolt = <2800000>;
++	regulator-max-microvolt = <2800000>;
++};
++
++/* Autofocus. Planet's settings also name the touchscreen here, but the NT36672 does not use it. */
++&{/soc/pwrap@1000d000/pmic/regulators/ldo_vldo28} {
++	regulator-min-microvolt = <2800000>;
++	regulator-max-microvolt = <2800000>;
++};
++
++&{/soc/pinctrl@10005000} {
++	/* The sensor's driver holds the reset line now */
++	cam-rst0-hog {
++		status = "disabled";
++	};
++
++	cam0_vddd_pins: cam0-vddd-pins {
++		pins-ctrl {
++			pinmux = <0x5b00>;		/* GPIO91 */
++			output-low;
++		};
++	};
++
++	cam0_pins: cam0-pins {
++		pins-mclk {
++			pinmux = <0x6301>;		/* GPIO99, CMMCLK0 */
++			drive-strength = <8>;
++		};
++
++		pins-ctrl {
++			pinmux = <0x6100>, <0x6500>;	/* GPIO97 power-down, GPIO101 reset */
++			output-low;
++		};
++	};
++};
++
++&{/soc/i2c@11009000} {
++	/* The channel for the CPU, as on i2c4: see mt6771-cosmo-communicator.dts */
++	reg = <0 0x11009100 0 0x100>, <0 0x11000280 0 0x80>;
++	mediatek,sec-mch-id = <2>;
++	clock-frequency = <400000>;
++	status = "okay";
++
++	camera@10 {
++		compatible = "samsung,s5k2x7";
++		reg = <0x10>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam0_pins>;
++
++		/* camtg_sel from univ_192m_d8: 24 MHz */
++		clocks = <&{/soc/syscon@10000000} 4>;
++		assigned-clocks = <&{/soc/syscon@10000000} 4>;
++		assigned-clock-parents = <&{/soc/syscon@10000000} 100>;
++
++		powerdown-gpios = <&{/soc/pinctrl@10005000} 97 1>;
++		reset-gpios = <&{/soc/pinctrl@10005000} 101 1>;
++
++		vdda-supply = <&{/soc/pwrap@1000d000/pmic/regulators/ldo_vcama2}>;
++		vddio-supply = <&{/soc/pwrap@1000d000/pmic/regulators/ldo_vcamio}>;
++		vddd-supply = <&cam0_vddd>;
++		afvdd-supply = <&{/soc/pwrap@1000d000/pmic/regulators/ldo_vldo28}>;
++
++		orientation = <1>;
++		rotation = <0>;
++		/* Neither camera appears until the lens driver (dw9714) is loaded as well */
++		lens-focus = <&cam0_lens>;
++
++		port {
++			s5k2x7_out: endpoint {
++				remote-endpoint = <&seninf_csi0_in>;
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <798000000>;
++			};
++		};
++	};
++
++	/* Planet's camera library pairs sensor 0x2187 with DW9714AF */
++	cam0_lens: camera-lens@c {
++		compatible = "dongwoon,dw9714";
++		reg = <0x0c>;
++		vcc-supply = <&{/soc/pwrap@1000d000/pmic/regulators/ldo_vldo28}>;
++	};
++};
++
++&{/soc/seninf@1a040000/ports} {
++	port@0 {
++		reg = <0>;
++
++		seninf_csi0_in: endpoint {
++			remote-endpoint = <&s5k2x7_out>;
++			data-lanes = <1 2 3 4>;
++		};
++	};
++};
++
++/*
++ * Planet's settings use channel 1 only. Their limits are 300 mA for the torch and 1.2 A for the flash,
++ * and their driver ends a flash after 400 ms.
++ */
++&{/soc/i2c@11017000/pmic@34} {
++	flashlight {
++		compatible = "mediatek,mt6370-flashlight";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		led@0 {
++			reg = <0>;
++			led-sources = <0>;
++			label = "white:flash";
++			led-max-microamp = <300000>;
++			flash-max-microamp = <1000000>;
++			flash-max-timeout-us = <400000>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-cosmo-video-decoder.dtsi b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-video-decoder.dtsi
+new file mode 100644
+index 000000000..d125f3488
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6771-cosmo-video-decoder.dtsi
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR MIT) */
++/*
++ * The video decoder with our own driver (vdec/), which works without the helper processor (SCP). The registers, interrupt,
++ * clock and memory ports are those of mainline's mt8183.dtsi. The port leaves the decoder's power domain out.
++ */
++&{/soc/syscon@10006000/power-controller/power-domain@7} {
++	power-domain@a {
++		reg = <10>;
++		mediatek,smi = <&{/soc/smi@14019000}>;
++		#power-domain-cells = <0>;
++	};
++};
++&{/soc/larb@16010000} { status = "okay"; };
++&{/soc/video-codec@16020000} {
++	compatible = "mediatek,mt6771-vcodec-dec";
++	/delete-property/ mediatek,scp;
++	status = "okay";
++};
+diff --git a/drivers/soc/mediatek/Makefile b/drivers/soc/mediatek/Makefile
+index 6caf84ff8..1c18f1291 100644
+--- a/drivers/soc/mediatek/Makefile
++++ b/drivers/soc/mediatek/Makefile
+@@ -15,3 +15,4 @@ obj-$(CONFIG_COSMO_SLEEP_GUARD) += cosmo-sleep-guard.o
+ obj-$(CONFIG_COSMO_CPU_HOTPLUG) += cosmo-cpu-hotplug.o
+ obj-$(CONFIG_COSMO_SMI_RESTORE) += cosmo-smi-restore.o
+ obj-$(CONFIG_COSMO_SPM_SUSPEND) += cosmo-spm-suspend.o
++obj-y += cosmo-variants.o
+diff --git a/drivers/soc/mediatek/cosmo-variants.c b/drivers/soc/mediatek/cosmo-variants.c
+new file mode 100644
+index 000000000..298e364b2
+--- /dev/null
++++ b/drivers/soc/mediatek/cosmo-variants.c
+@@ -0,0 +1,396 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * One kernel image for every Planet Cosmo Communicator
++ *
++ * Changes the device tree at boot, before any driver reads it, to fit the
++ * Cosmo it runs on. The bootloader says which screen and which chip it found.
++ *
++ * Screen: Cosmos have a Novatek NT36672 or a Solomon SSD2092 screen, each with
++ * its own touch controller. The device tree describes the first. It is only
++ * changed if the bootloader names the second and not the first. Both screen
++ * drivers check the name again before they touch anything.
++ *
++ * Voltages: the vendor's kernel starts from a table for the chip's speed grade
++ * and then lets the SVS hardware (EEM, PTP) correct it for the single chip. It
++ * bounds that correction: the A53 cores and the CCI never go above the table,
++ * the A73 cores at most 62.5 mV above it and never above 1.05 V. This takes
++ * the upper bound for each step, so no chip gets less than from the vendor's
++ * kernel, whatever its calibration says. Speeds the grade doesn't have are
++ * disabled. The voltages in the device tree are kept where they are higher.
++ * If the bootloader didn't say which chip this is, each step gets the highest
++ * voltage of all grades, and only speeds that all grades have stay.
++ *
++ * Tables, grades and bounds: Planet's cosmo-android-kernel,
++ * drivers/misc/mediatek/base/power, cpufreq_v1/src/mach/mt6771 and
++ * eem_v2/mt6771 (eem_set_eem_volt()), Copyright (C) 2016 MediaTek Inc.
++ */
++#define pr_fmt(fmt) "cosmo-variants: " fmt
++
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/math64.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
++
++enum { LITTLE, BIG, CCI, NR_DOMAINS };
++enum { V3, V5_1, V5_2, V5_3, V6, V5_T, V5_4, NR_GRADES, UNKNOWN = NR_GRADES };
++
++#define STEPS		16
++#define BIG_MARGIN	10	/* 62.5 mV */
++#define BIG_MAX		0x58	/* 1.05 V */
++
++struct step {
++	u16 mhz;
++	u8 code;		/* 0.5 V + code * 6.25 mV */
++};
++
++static const char * const grade_names[] __initconst = {
++	"V3", "V4/V5_1", "V5_2", "V5_3", "V6", "V5_T", "V5_4", "unknown",
++};
++
++static const char * const opp_tables[NR_DOMAINS] __initconst = {
++	"/opp-table-cosmo-cluster0",
++	"/opp-table-cosmo-cluster1",
++	"/opp-table-cosmo-cci",
++};
++
++/* Fastest first */
++static const struct step tables[NR_GRADES][NR_DOMAINS][STEPS] __initconst = {
++	[V3] = {
++		[LITTLE] = {
++			{ 1989, 80 }, { 1924, 76 }, { 1846, 72 }, { 1781, 68 },
++			{ 1716, 64 }, { 1677, 61 }, { 1625, 58 }, { 1586, 56 },
++			{ 1508, 52 }, { 1417, 48 }, { 1326, 44 }, { 1248, 40 },
++			{ 1131, 36 }, { 1014, 32 }, { 910, 28 }, { 793, 24 },
++		},
++		[BIG] = {
++			{ 1989, 80 }, { 1924, 76 }, { 1846, 72 }, { 1781, 68 },
++			{ 1716, 64 }, { 1677, 61 }, { 1625, 58 }, { 1586, 56 },
++			{ 1508, 52 }, { 1417, 48 }, { 1326, 44 }, { 1248, 40 },
++			{ 1131, 36 }, { 1014, 32 }, { 910, 28 }, { 793, 24 },
++		},
++		[CCI] = {
++			{ 1196, 80 }, { 1144, 76 }, { 1092, 72 }, { 1027, 68 },
++			{ 962, 64 }, { 923, 61 }, { 871, 58 }, { 845, 56 },
++			{ 767, 52 }, { 689, 48 }, { 624, 44 }, { 546, 40 },
++			{ 481, 36 }, { 403, 32 }, { 338, 28 }, { 273, 24 },
++		},
++	},
++	[V5_1] = {
++		[LITTLE] = {
++			{ 1989, 72 }, { 1924, 68 }, { 1846, 64 }, { 1781, 60 },
++			{ 1716, 56 }, { 1677, 53 }, { 1625, 50 }, { 1586, 48 },
++			{ 1508, 44 }, { 1417, 40 }, { 1326, 36 }, { 1248, 32 },
++			{ 1131, 28 }, { 1014, 24 }, { 910, 20 }, { 793, 16 },
++		},
++		[BIG] = {
++			{ 1989, 77 }, { 1924, 73 }, { 1846, 69 }, { 1781, 65 },
++			{ 1716, 61 }, { 1677, 58 }, { 1625, 55 }, { 1586, 53 },
++			{ 1508, 49 }, { 1417, 48 }, { 1326, 41 }, { 1248, 37 },
++			{ 1131, 33 }, { 1014, 29 }, { 910, 25 }, { 793, 21 },
++		},
++		[CCI] = {
++			{ 1196, 72 }, { 1144, 68 }, { 1092, 64 }, { 1027, 60 },
++			{ 962, 56 }, { 923, 53 }, { 871, 50 }, { 845, 48 },
++			{ 767, 44 }, { 689, 40 }, { 624, 36 }, { 546, 32 },
++			{ 481, 28 }, { 403, 24 }, { 338, 20 }, { 273, 16 },
++		},
++	},
++	[V5_2] = {
++		[LITTLE] = {
++			{ 1989, 76 }, { 1924, 72 }, { 1846, 68 }, { 1781, 64 },
++			{ 1716, 60 }, { 1677, 57 }, { 1625, 54 }, { 1586, 52 },
++			{ 1508, 48 }, { 1417, 44 }, { 1326, 40 }, { 1248, 35 },
++			{ 1131, 31 }, { 1014, 26 }, { 910, 21 }, { 793, 16 },
++		},
++		[BIG] = {
++			{ 1989, 80 }, { 1924, 76 }, { 1846, 72 }, { 1781, 68 },
++			{ 1716, 64 }, { 1677, 61 }, { 1625, 58 }, { 1586, 56 },
++			{ 1508, 52 }, { 1417, 48 }, { 1326, 44 }, { 1248, 40 },
++			{ 1131, 36 }, { 1014, 32 }, { 910, 28 }, { 793, 24 },
++		},
++		[CCI] = {
++			{ 1196, 76 }, { 1144, 72 }, { 1092, 68 }, { 1027, 64 },
++			{ 962, 60 }, { 923, 57 }, { 871, 54 }, { 845, 52 },
++			{ 767, 48 }, { 689, 44 }, { 624, 40 }, { 546, 35 },
++			{ 481, 31 }, { 403, 26 }, { 338, 21 }, { 273, 16 },
++		},
++	},
++	[V5_3] = {
++		[LITTLE] = {
++			{ 1989, 80 }, { 1924, 76 }, { 1846, 72 }, { 1781, 68 },
++			{ 1716, 63 }, { 1677, 61 }, { 1625, 57 }, { 1586, 55 },
++			{ 1508, 51 }, { 1417, 48 }, { 1326, 43 }, { 1248, 38 },
++			{ 1131, 33 }, { 1014, 27 }, { 910, 22 }, { 793, 16 },
++		},
++		[BIG] = {
++			{ 1989, 84 }, { 1924, 80 }, { 1846, 76 }, { 1781, 72 },
++			{ 1716, 68 }, { 1677, 65 }, { 1625, 62 }, { 1586, 60 },
++			{ 1508, 56 }, { 1417, 52 }, { 1326, 48 }, { 1248, 44 },
++			{ 1131, 40 }, { 1014, 36 }, { 910, 32 }, { 793, 28 },
++		},
++		[CCI] = {
++			{ 1196, 80 }, { 1144, 76 }, { 1092, 72 }, { 1027, 68 },
++			{ 962, 63 }, { 923, 61 }, { 871, 57 }, { 845, 55 },
++			{ 767, 51 }, { 689, 48 }, { 624, 43 }, { 546, 38 },
++			{ 481, 33 }, { 403, 27 }, { 338, 22 }, { 273, 16 },
++		},
++	},
++	[V6] = {
++		[LITTLE] = {
++			{ 1807, 80 }, { 1729, 76 }, { 1664, 72 }, { 1612, 68 },
++			{ 1547, 64 }, { 1495, 60 }, { 1456, 57 }, { 1430, 55 },
++			{ 1365, 51 }, { 1287, 48 }, { 1209, 43 }, { 1118, 38 },
++			{ 1027, 32 }, { 962, 27 }, { 884, 22 }, { 793, 16 },
++		},
++		[BIG] = {
++			{ 1807, 80 }, { 1729, 76 }, { 1664, 72 }, { 1612, 69 },
++			{ 1547, 64 }, { 1495, 60 }, { 1456, 58 }, { 1430, 56 },
++			{ 1378, 53 }, { 1300, 48 }, { 1222, 45 }, { 1144, 41 },
++			{ 1040, 36 }, { 962, 32 }, { 871, 28 }, { 793, 24 },
++		},
++		[CCI] = {
++			{ 1079, 80 }, { 1027, 76 }, { 988, 72 }, { 936, 68 },
++			{ 884, 64 }, { 819, 60 }, { 780, 57 }, { 754, 55 },
++			{ 689, 51 }, { 637, 48 }, { 572, 43 }, { 494, 38 },
++			{ 429, 32 }, { 377, 27 }, { 325, 22 }, { 273, 16 },
++		},
++	},
++	[V5_T] = {
++		[LITTLE] = {
++			{ 1989, 80 }, { 1924, 76 }, { 1846, 72 }, { 1781, 68 },
++			{ 1716, 63 }, { 1677, 61 }, { 1625, 57 }, { 1586, 55 },
++			{ 1508, 51 }, { 1417, 48 }, { 1326, 43 }, { 1248, 38 },
++			{ 1131, 33 }, { 1014, 27 }, { 910, 22 }, { 793, 16 },
++		},
++		[BIG] = {
++			{ 2106, 88 }, { 1989, 84 }, { 1924, 80 }, { 1846, 76 },
++			{ 1781, 72 }, { 1716, 68 }, { 1651, 64 }, { 1586, 60 },
++			{ 1508, 56 }, { 1417, 52 }, { 1326, 48 }, { 1248, 44 },
++			{ 1131, 40 }, { 1014, 36 }, { 910, 32 }, { 793, 28 },
++		},
++		[CCI] = {
++			{ 1196, 80 }, { 1144, 76 }, { 1092, 72 }, { 1027, 68 },
++			{ 962, 63 }, { 923, 61 }, { 871, 57 }, { 845, 55 },
++			{ 767, 51 }, { 689, 48 }, { 624, 43 }, { 546, 38 },
++			{ 481, 33 }, { 403, 27 }, { 338, 22 }, { 273, 16 },
++		},
++	},
++	[V5_4] = {
++		[LITTLE] = {
++			{ 1989, 88 }, { 1924, 84 }, { 1846, 80 }, { 1781, 76 },
++			{ 1716, 71 }, { 1677, 69 }, { 1625, 65 }, { 1586, 63 },
++			{ 1508, 59 }, { 1417, 56 }, { 1326, 51 }, { 1248, 48 },
++			{ 1131, 41 }, { 1014, 35 }, { 910, 30 }, { 793, 24 },
++		},
++		[BIG] = {
++			{ 1989, 88 }, { 1924, 84 }, { 1846, 80 }, { 1781, 76 },
++			{ 1716, 72 }, { 1677, 69 }, { 1625, 66 }, { 1586, 64 },
++			{ 1508, 60 }, { 1417, 56 }, { 1326, 52 }, { 1248, 48 },
++			{ 1131, 44 }, { 1014, 40 }, { 910, 36 }, { 793, 32 },
++		},
++		[CCI] = {
++			{ 1196, 88 }, { 1144, 84 }, { 1092, 80 }, { 1027, 76 },
++			{ 962, 71 }, { 923, 69 }, { 871, 65 }, { 845, 63 },
++			{ 767, 59 }, { 689, 56 }, { 624, 51 }, { 546, 48 },
++			{ 481, 41 }, { 403, 35 }, { 338, 30 }, { 273, 24 },
++		},
++	},
++};
++
++static bool keep_table __initdata;
++
++/* cosmo_cpu_voltages=table: the device tree's own, for a Cosmo they were measured on */
++static int __init cosmo_cpu_voltages_setup(char *s)
++{
++	keep_table = !strcmp(s, "table");
++	return 1;
++}
++__setup("cosmo_cpu_voltages=", cosmo_cpu_voltages_setup);
++
++/*
++ * As _mt_cpufreq_get_cpu_level(). The bootloader passes the chip's fuses as a
++ * count and that many words, in the CPU's byte order. They also hold the
++ * chip's serial number, so don't print them.
++ */
++static int __init cosmo_grade(void)
++{
++	const u32 *tag;
++	u32 seg, bin, rev;
++	int len;
++
++	tag = of_get_property(of_chosen, "atag,devinfo", &len);
++	if (!tag || len < 122 * sizeof(u32) || get_unaligned(tag) < 121)
++		return UNKNOWN;
++
++	tag++;
++	seg = get_unaligned(tag + 7);
++	rev = get_unaligned(tag + 50);
++	bin = get_unaligned(tag + 120) >> 4 & 0x7;
++
++	if (!seg && !rev)
++		return UNKNOWN;
++	if (seg & BIT(3))
++		return V5_T;
++	if (seg & BIT(1))
++		return V5_4;
++	if (rev < 0x40)
++		return V3;
++	if (seg & BIT(5))
++		return V6;
++	if (rev == 0x40 || !bin)
++		return V5_1;
++	return bin == 1 ? V5_2 : V5_3;
++}
++
++/* The most the vendor's kernel gives this grade at this speed, 0 if it's too fast for it */
++static u32 __init cosmo_grade_uv(int grade, int domain, u32 mhz)
++{
++	const struct step *t = tables[grade][domain];
++	u32 code;
++	int i;
++
++	if (mhz > t[0].mhz)
++		return 0;
++	/* The slowest step that is at least as fast */
++	for (i = STEPS - 1; t[i].mhz < mhz; i--)
++		;
++	code = t[i].code;
++	if (domain == BIG)
++		code = min(code + BIG_MARGIN, BIG_MAX);
++	return 500000 + code * 6250;
++}
++
++static u32 __init cosmo_uv(int grade, int domain, u32 mhz)
++{
++	u32 uv, most = 0;
++	int i;
++
++	if (grade != UNKNOWN)
++		return cosmo_grade_uv(grade, domain, mhz);
++
++	for (i = 0; i < NR_GRADES; i++) {
++		uv = cosmo_grade_uv(i, domain, mhz);
++		if (!uv)
++			return 0;
++		most = max(most, uv);
++	}
++	return most;
++}
++
++static int __init cosmo_set_prop(struct device_node *np, const char *name,
++				 const void *value, int len)
++{
++	struct property *p = kzalloc(sizeof(*p), GFP_KERNEL);
++	int ret = -ENOMEM;
++
++	if (!p)
++		return ret;
++	p->name = kstrdup(name, GFP_KERNEL);
++	p->value = kmemdup(value, len, GFP_KERNEL);
++	p->length = len;
++	if (p->name && p->value)
++		ret = of_update_property(np, p);
++	if (ret) {
++		kfree(p->name);
++		kfree(p->value);
++		kfree(p);
++	}
++	return ret;
++}
++
++static void __init cosmo_fit_voltages(void)
++{
++	int grade, domain, raised, off, ret;
++
++	if (keep_table) {
++		pr_warn("using the device tree's voltages, not checked for this chip\n");
++		return;
++	}
++
++	grade = cosmo_grade();
++	if (grade == UNKNOWN)
++		pr_warn("the bootloader didn't say which chip this is\n");
++
++	for (domain = 0; domain < NR_DOMAINS; domain++) {
++		struct device_node *table __free(device_node) =
++			of_find_node_by_path(opp_tables[domain]);
++
++		if (!table) {
++			pr_err("no %s\n", opp_tables[domain]);
++			continue;
++		}
++
++		raised = off = 0;
++		for_each_child_of_node_scoped(table, opp) {
++			u64 hz;
++			u32 uv, old;
++			__be32 cell;
++
++			if (of_property_read_u64(opp, "opp-hz", &hz) ||
++			    of_property_read_u32(opp, "opp-microvolt", &old))
++				continue;
++
++			uv = cosmo_uv(grade, domain, div_u64(hz, 1000000));
++			if (!uv) {
++				ret = cosmo_set_prop(opp, "status", "disabled",
++						     sizeof("disabled"));
++				off++;
++			} else if (uv > old) {
++				cell = cpu_to_be32(uv);
++				ret = cosmo_set_prop(opp, "opp-microvolt", &cell,
++						     sizeof(cell));
++				raised++;
++			} else {
++				ret = 0;
++			}
++			if (ret)
++				pr_err("%pOF: %d\n", opp, ret);
++		}
++		pr_info("grade %s, %s: %d steps raised, %d too fast\n",
++			grade_names[grade], opp_tables[domain] + 1, raised, off);
++	}
++}
++
++static int __init cosmo_set_string(const char *path, const char *name,
++				   const char *value)
++{
++	struct device_node *np __free(device_node) = of_find_node_by_path(path);
++
++	return np ? cosmo_set_prop(np, name, value, strlen(value) + 1) : -ENODEV;
++}
++
++static void __init cosmo_fit_screen(void)
++{
++	const char *lk;
++	int len, ret;
++
++	lk = of_get_property(of_chosen, "atag,videolfb", &len);
++	if (!lk || !strnstr(lk, "ssd2092", len) || strnstr(lk, "nt36672", len))
++		return;
++
++	/* If a step fails, the NT36672's drivers find no screen of theirs */
++	ret = cosmo_set_string("/soc/i2c@11007000/touchscreen@1", "status", "disabled");
++	if (!ret)
++		ret = cosmo_set_string("/soc/i2c@11007000/touchscreen@53", "status", "okay");
++	if (!ret)
++		ret = cosmo_set_string("/soc/dsi@14014000/panel@0", "compatible",
++				       "planet,cosmo-ssd2092");
++	if (ret)
++		pr_err("SSD2092 screen: %d\n", ret);
++	else
++		pr_info("SSD2092 screen\n");
++}
++
++static int __init cosmo_variants_init(void)
++{
++	if (!of_machine_is_compatible("planet,cosmo-communicator"))
++		return 0;
++
++	cosmo_fit_screen();
++	cosmo_fit_voltages();
++	return 0;
++}
++core_initcall(cosmo_variants_init);

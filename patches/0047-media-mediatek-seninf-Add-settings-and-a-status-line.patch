@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] media: mediatek: seninf: Add settings and a status line for
+ tests
+
+Module parameters: settle, the CSI-2 data settle time, and status, which logs
+the receiver's flags when a stream ends. On the Cosmo, a good stream reads csi2
+int 0x9044 with either camera. Bit 0 of mux int is the overrun flag: MediaTek's
+camera library clears it and looks again when it is set. The rear camera's good
+stream reads 0x18 there.
+
+One pixel per clock is enough for the rear camera. It sends each line at 638
+million pixels per second, above the 546 MHz camera clock, but with long
+pauses, and the receiver's buffer evens that out. Two pixels per clock lost
+every second pixel in the CAMSV block, whose settings for it aren't known.
+
+Drop two debug lines from the probe function; one was logged as an error.
+
+diff --git a/drivers/media/platform/mediatek/seninf/mtk_seninf.c b/drivers/media/platform/mediatek/seninf/mtk_seninf.c
+index d357b3025..8ee892445 100644
+--- a/drivers/media/platform/mediatek/seninf/mtk_seninf.c
++++ b/drivers/media/platform/mediatek/seninf/mtk_seninf.c
+@@ -23,6 +23,14 @@
+ #include "mtk_seninf_reg.h"
+ #include "mtk_seninf_def.h"
+ 
++static unsigned int settle = SENINF_SETTLE_DELAY;
++module_param(settle, uint, 0644);
++MODULE_PARM_DESC(settle, "CSI-2 data settle time, in seninf clocks");
++
++static bool status;
++module_param(status, bool, 0644);
++MODULE_PARM_DESC(status, "Log the receiver's error flags at the end of each stream");
++
+ static inline int is_4d1c(unsigned int port)
+ {
+ 	return (port < CFG_CSI_PORT_0A);
+@@ -201,6 +209,9 @@ static void mtk_seninf_set_mux(struct mtk_seninf *priv,
+ 	val = (readl(pseninf + SENINF1_MUX_CTRL) | 0x3) & 0xFFFFFFFC;
+ 	writel(val, pseninf + SENINF1_MUX_CTRL);
+ 
++	/* Forget old overruns */
++	writel(0xffffffff, pseninf + SENINF1_MUX_INTSTA);
++
+ 	/* Set top mux */
+ 	val = (readl(pseninf_top + SENINF_TOP_MUX_CTRL) &
+ 		(~(0xF << (mux * 4))))	| ((seninf & 0xF) << (mux * 4));
+@@ -376,7 +387,7 @@ static void mtk_seninf_set_csi_mipi(struct mtk_seninf *priv,
+ 
+ 	/* Settle delay */
+ 	writel((0xffff00ff & readl(pseninf + SENINF1_CSI2_LNRD_TIMING)) |
+-		(SENINF_SETTLE_DELAY << 8), pseninf + SENINF1_CSI2_LNRD_TIMING);
++		((settle & 0xff) << 8), pseninf + SENINF1_CSI2_LNRD_TIMING);
+ 	/* CSI2 control */
+ 	val = readl(pseninf + SENINF1_CSI2_CTL) | (data_header_order << 16) |
+ 		0x10 | ((1 << data_lane_num) - 1);
+@@ -452,6 +463,20 @@ static void mtk_seninf_power_off(struct mtk_seninf *priv)
+ 	void __iomem *pmipi_rx = priv->csi2_rx[priv->port];
+ 	unsigned int seninf = mtk_seninf_csi_port_to_seninf(priv->port);
+ 	void __iomem *pseninf = priv->base_reg + 0x1000 * seninf;
++	void __iomem *pmux = priv->base_reg + 0x1000 * priv->mux_sel;
++
++	if (status)
++		dev_info(priv->dev,
++			 "port %u lanes %u settle 0x%x cam %lu Hz seninf %lu Hz: csi2 int 0x%08x ext 0x%08x, mux ctrl 0x%08x int 0x%08x size 0x%08x\n",
++			 priv->port, priv->sensor[priv->port].num_data_lanes,
++			 settle,
++			 clk_get_rate(priv->clks[0].clk),
++			 clk_get_rate(priv->clks[1].clk),
++			 readl(pseninf + SENINF1_CSI2_INT_STATUS),
++			 readl(pseninf + SENINF1_CSI2_INT_STATUS_EXT),
++			 readl(pmux + SENINF1_MUX_CTRL),
++			 readl(pmux + SENINF1_MUX_INTSTA),
++			 readl(pmux + SENINF1_MUX_SIZE));
+ 
+ 	/* Disable CSI2(2.5G) first */
+ 	writel(readl(pseninf + SENINF1_CSI2_CTL) & 0xFFFFFFE0
+@@ -935,7 +960,6 @@ static int seninf_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	int i, ret;
+ 
+-	dev_err(dev, "seninf probe +\n");
+ 
+ 	priv = devm_kzalloc(dev, sizeof(struct mtk_seninf), GFP_KERNEL);
+ 	if (!priv)
+@@ -980,7 +1004,6 @@ static int seninf_probe(struct platform_device *pdev)
+ 	ret = mtk_seninf_media_register(priv);
+ 
+ 	pm_runtime_enable(dev);
+-	dev_info(dev, "seninf probe -\n");
+ 
+ 	return ret;
+ }

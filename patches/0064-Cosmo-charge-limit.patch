@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: charge limit
+
+Charge limit, as on the Gemini: charge_control_end_threshold and
+charge_control_start_threshold, on the charger and on the battery. 100 %
+(no limit) until it is written.
+
+diff --git a/drivers/power/supply/mt6358-gauge.c b/drivers/power/supply/mt6358-gauge.c
+index 5f0971697..2292ed9a3 100644
+--- a/drivers/power/supply/mt6358-gauge.c
++++ b/drivers/power/supply/mt6358-gauge.c
+@@ -31,6 +31,9 @@
+  * CURRENT_MAX is the current that would pull the battery down to 3.10 V, the
+  * vendor's lower limit (DLPT_VOLT_MIN). battery-headroom keeps the CPUs under
+  * it.
++ *
++ * The charge limit belongs to the charger and is offered here too, because
++ * userspace (UPower) looks for it on the battery.
+  */
+ 
+ #include <linux/iio/consumer.h>
+@@ -301,16 +304,27 @@ static int mt6358_gauge_capacity(struct mt6358_gauge *g, s64 rem_uah)
+ 	return cap;
+ }
+ 
++/* Kept until the gauge goes */
++static struct power_supply *mt6358_gauge_charger(struct mt6358_gauge *g)
++{
++	struct power_supply *charger = READ_ONCE(g->charger);
++
++	if (charger)
++		return charger;
++	charger = power_supply_get_by_name("mt6370-charger");
++	if (charger && cmpxchg(&g->charger, NULL, charger))
++		power_supply_put(charger);	/* somebody else was faster */
++	return READ_ONCE(g->charger);
++}
++
+ static int mt6358_gauge_charger_status(struct mt6358_gauge *g)
+ {
++	struct power_supply *charger = mt6358_gauge_charger(g);
+ 	union power_supply_propval val;
+ 
+-	if (!g->charger)
+-		g->charger = power_supply_get_by_name("mt6370-charger");
+-	if (!g->charger)
++	if (!charger)
+ 		return POWER_SUPPLY_STATUS_UNKNOWN;
+-	if (power_supply_get_property(g->charger, POWER_SUPPLY_PROP_STATUS,
+-				      &val))
++	if (power_supply_get_property(charger, POWER_SUPPLY_PROP_STATUS, &val))
+ 		return POWER_SUPPLY_STATUS_UNKNOWN;
+ 	return val.intval;
+ }
+@@ -424,6 +438,8 @@ static enum power_supply_property mt6358_gauge_props[] = {
+ 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+ 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
+ 	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+ };
+ 
+ static int mt6358_gauge_get_property(struct power_supply *psy,
+@@ -431,6 +447,7 @@ static int mt6358_gauge_get_property(struct power_supply *psy,
+ 				     union power_supply_propval *val)
+ {
+ 	struct mt6358_gauge *g = power_supply_get_drvdata(psy);
++	struct power_supply *charger;
+ 	s64 ua, car, rem;
+ 	int ret, temp;
+ 
+@@ -510,11 +527,41 @@ static int mt6358_gauge_get_property(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
+ 		val->intval = g->voltage_min_design_uv;
+ 		return val->intval > 0 ? 0 : -ENODATA;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		charger = mt6358_gauge_charger(g);
++		return charger ? power_supply_get_property(charger, psp, val) :
++				 -ENODEV;
+ 	default:
+ 		return -EINVAL;
+ 	}
+ }
+ 
++static int mt6358_gauge_set_property(struct power_supply *psy,
++				     enum power_supply_property psp,
++				     const union power_supply_propval *val)
++{
++	struct mt6358_gauge *g = power_supply_get_drvdata(psy);
++	struct power_supply *charger;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		charger = mt6358_gauge_charger(g);
++		return charger ? power_supply_set_property(charger, psp, val) :
++				 -ENODEV;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int mt6358_gauge_property_is_writeable(struct power_supply *psy,
++					      enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
++	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
++}
++
+ static void mt6358_gauge_external_power_changed(struct power_supply *psy)
+ {
+ 	struct mt6358_gauge *g = power_supply_get_drvdata(psy);
+@@ -531,6 +578,8 @@ static const struct power_supply_desc mt6358_gauge_desc = {
+ 	.properties = mt6358_gauge_props,
+ 	.num_properties = ARRAY_SIZE(mt6358_gauge_props),
+ 	.get_property = mt6358_gauge_get_property,
++	.set_property = mt6358_gauge_set_property,
++	.property_is_writeable = mt6358_gauge_property_is_writeable,
+ 	.external_power_changed = mt6358_gauge_external_power_changed,
+ };
+ 
+diff --git a/drivers/power/supply/mt6370-charger.c b/drivers/power/supply/mt6370-charger.c
+index c79c8b7fb..ad22314f2 100644
+--- a/drivers/power/supply/mt6370-charger.c
++++ b/drivers/power/supply/mt6370-charger.c
+@@ -155,6 +155,11 @@ struct mt6370_priv {
+ 	int batt_temp;
+ 	int health;
+ 	bool temp_block;
++	/* Cosmo: charge limit in percent, 100 = none */
++	int limit_start;
++	int limit_end;
++	bool limit_full;
++	bool limit_ready;
+ 	/* Cosmo: USB2 PHY handover during BC1.2 */
+ 	void __iomem *bc11_reg;
+ 	struct delayed_work bc11_dwork;
+@@ -203,6 +208,9 @@ struct mt6370_priv {
+ #define MT6370_COSMO_COLD_STOP		(-10000)
+ #define MT6370_COSMO_COLD_RESUME	0
+ #define MT6370_COSMO_TEMP_POLL_MS	10000
++#define MT6370_COSMO_LIMIT_MIN		50
++#define MT6370_COSMO_LIMIT_OFF		100
++#define MT6370_COSMO_LIMIT_MARGIN	5
+ 
+ /*
+  * Heat-based charge limit, vendor abcct (mtk_cooler_bcct_v1.c, stock
+@@ -477,10 +485,13 @@ static void mt6370_chg_apply_port_limits(struct mt6370_priv *priv)
+ 			 priv->cool_state ? " (heat limit)" : "");
+ }
+ 
+-/* CHG_EN off while the battery temperature blocks or at the last heat state */
++/*
++ * CHG_EN off while the battery temperature or the charge limit blocks, or at
++ * the last heat state
++ */
+ static int mt6370_chg_update_en(struct mt6370_priv *priv)
+ {
+-	bool off = priv->temp_block ||
++	bool off = priv->temp_block || priv->limit_full ||
+ 		   priv->cool_state >= MT6370_COOL_MAX_STATE;
+ 
+ 	return mt6370_chg_field_set(priv, F_CHG_EN, !off);
+@@ -576,6 +587,72 @@ static void mt6370_chg_temp_check(struct mt6370_priv *priv)
+ 	}
+ }
+ 
++/*
++ * Charge limit: stop at limit_end percent and go on at limit_start. The cable
++ * still powers the system in between. While the battery's level can't be read
++ * the last answer stands. Runs only while the system is awake, so a charge
++ * that goes on during sleep can pass the limit.
++ */
++static void mt6370_chg_limit_check(struct mt6370_priv *priv)
++{
++	int start = READ_ONCE(priv->limit_start), end = READ_ONCE(priv->limit_end);
++	union power_supply_propval val = { .intval = -1 };
++	bool full = priv->limit_full;
++	struct power_supply *batt;
++	int ret = -ENODEV;
++
++	if (end >= MT6370_COSMO_LIMIT_OFF) {
++		full = false;
++	} else {
++		batt = power_supply_get_by_name("battery");
++		if (batt) {
++			ret = power_supply_get_property(batt,
++							POWER_SUPPLY_PROP_CAPACITY,
++							&val);
++			power_supply_put(batt);
++		}
++		if (ret)
++			return;
++		if (val.intval >= end)
++			full = true;
++		else if (val.intval <= start)
++			full = false;
++	}
++	if (full == priv->limit_full)
++		return;
++
++	priv->limit_full = full;
++	ret = mt6370_chg_update_en(priv);
++	if (ret) {
++		priv->limit_full = !full;
++		dev_err(priv->dev, "Failed to set CHG_EN: %d\n", ret);
++		return;
++	}
++	dev_info(priv->dev, "charge limit %d %%: charging %s at %d %%\n", end,
++		 full ? "stopped" : "allowed", val.intval);
++	power_supply_changed(priv->psy);
++}
++
++/* An end sets the start 5 points below it, so write another start afterwards */
++static int mt6370_chg_set_limit(struct mt6370_priv *priv,
++				enum power_supply_property psp, int val)
++{
++	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD) {
++		if (val < MT6370_COSMO_LIMIT_MIN || val > MT6370_COSMO_LIMIT_OFF)
++			return -EINVAL;
++		WRITE_ONCE(priv->limit_start, val - MT6370_COSMO_LIMIT_MARGIN);
++		WRITE_ONCE(priv->limit_end, val);
++	} else {
++		if (val < 0 || val >= READ_ONCE(priv->limit_end))
++			return -EINVAL;
++		WRITE_ONCE(priv->limit_start, val);
++	}
++	/* The power supply is there before the work is */
++	if (smp_load_acquire(&priv->limit_ready))
++		mod_delayed_work(priv->wq, &priv->temp_dwork, 0);
++	return 0;
++}
++
+ static void mt6370_chg_temp_dwork_func(struct work_struct *work)
+ {
+ 	struct mt6370_priv *priv = container_of(work, struct mt6370_priv,
+@@ -583,6 +660,7 @@ static void mt6370_chg_temp_dwork_func(struct work_struct *work)
+ 
+ 	mutex_lock(&priv->policy_lock);
+ 	mt6370_chg_temp_check(priv);
++	mt6370_chg_limit_check(priv);
+ 	mutex_unlock(&priv->policy_lock);
+ 	mt6370_chg_wdt_kick(priv);
+ 
+@@ -1125,13 +1203,19 @@ static void mt6370_pe40_dwork_func(struct work_struct *work)
+ 	switch (priv->pe40_state) {
+ 	case MT6370_PE40_IDLE:
+ 		if (type == POWER_SUPPLY_USB_TYPE_PD_PPS && !priv->cool_state &&
+-		    mt6370_pe40_temp_ok(priv, true)) {
++		    !priv->limit_full && mt6370_pe40_temp_ok(priv, true)) {
+ 			mt6370_pe40_start(priv, psy);
+ 			if (priv->pe40_state == MT6370_PE40_RUN)
+ 				next = MT6370_PE40_FAST_POLL_MS;
+ 		}
+ 		break;
+ 	case MT6370_PE40_RUN:
++		/* Idle, not done: it starts again when charging does */
++		if (priv->limit_full) {
++			mt6370_pe40_end(priv, psy, MT6370_PE40_IDLE,
++					"charge limit");
++			break;
++		}
+ 		next = mt6370_pe40_cc(priv, psy, online);
+ 		break;
+ 	default:
+@@ -1386,6 +1470,12 @@ static int mt6370_chg_get_property(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_HEALTH:
+ 		val->intval = priv->health;
+ 		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		val->intval = READ_ONCE(priv->limit_start);
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		val->intval = READ_ONCE(priv->limit_end);
++		return 0;
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1412,6 +1502,9 @@ static int mt6370_chg_set_property(struct power_supply *psy,
+ 		return mt6370_chg_field_set(priv, F_IPREC, val->intval);
+ 	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
+ 		return mt6370_chg_field_set(priv, F_IEOC, val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		return mt6370_chg_set_limit(priv, psp, val->intval);
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1428,6 +1521,8 @@ static int mt6370_chg_property_is_writeable(struct power_supply *psy,
+ 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
+ 	case POWER_SUPPLY_PROP_PRECHARGE_CURRENT:
+ 	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+ 		return 1;
+ 	default:
+ 		return 0;
+@@ -1448,6 +1543,8 @@ static enum power_supply_property mt6370_chg_properties[] = {
+ 	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
+ 	POWER_SUPPLY_PROP_USB_TYPE,
+ 	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
+ };
+ 
+ static const struct power_supply_desc mt6370_chg_psy_desc = {
+@@ -1906,6 +2003,9 @@ static int mt6370_chg_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	priv->limit_start = MT6370_COSMO_LIMIT_OFF - MT6370_COSMO_LIMIT_MARGIN;
++	priv->limit_end = MT6370_COSMO_LIMIT_OFF;
++
+ 	ret = mt6370_chg_init_psy(priv);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Failed to init psy\n");
+@@ -1972,6 +2072,8 @@ static int mt6370_chg_probe(struct platform_device *pdev)
+ 	mutex_unlock(&priv->policy_lock);
+ 	queue_delayed_work(priv->wq, &priv->temp_dwork,
+ 			   msecs_to_jiffies(MT6370_COSMO_TEMP_POLL_MS));
++	/* Pairs with mt6370_chg_set_limit(): the work is ready to be queued */
++	smp_store_release(&priv->limit_ready, true);
+ 
+ 	/* Heat-based charge limit; charging still works without it */
+ 	if (dev_of_node(dev)) {

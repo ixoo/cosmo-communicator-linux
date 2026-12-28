@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] dt-bindings: vendor-prefixes: Add Planet Computers
+
+Planet Computers makes the Gemini PDA, Cosmo Communicator and Astro
+Slide handhelds.
+
+diff --git a/Documentation/devicetree/bindings/vendor-prefixes.yaml b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+index 5471a06f9..1bfdcb282 100644
+--- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
++++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+@@ -1339,6 +1339,8 @@ patternProperties:
+     description: Shenzhen PineRiver Designs Co., Ltd.
+   "^pixcir,.*":
+     description: PIXCIR MICROELECTRONICS Co., Ltd
++  "^planet,.*":
++    description: Planet Computers Ltd.
+   "^plantower,.*":
+     description: Plantower Co., Ltd
+   "^plathome,.*":

@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += md1-mt6771.o
+md1-mt6771-y := md1-core.o md1-data.o md1-speech.o

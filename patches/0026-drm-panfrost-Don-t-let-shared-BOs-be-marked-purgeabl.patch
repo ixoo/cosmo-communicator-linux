@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] drm/panfrost: Don't let shared BOs be marked purgeable
+
+PANFROST_IOCTL_MADVISE refuses to mark a BO purgeable while a second file
+has it mapped, but not while its dma-buf is on the way to one. Mesa's BO
+cache does this: it only leaves out BOs that Mesa itself exported, not
+those whose GEM handle was given out and exported by the caller. When the
+other side then imports the buffer, panfrost_gem_open() warns:
+
+  WARNING: drivers/gpu/drm/panfrost/panfrost_gem.c:225 at panfrost_gem_open
+
+and until then the shrinker could have dropped the pages of a buffer that
+is still in use.
+
+Keep the pages of BOs that have a dma-buf and report them as retained.
+
+diff --git a/drivers/gpu/drm/panfrost/panfrost_drv.c b/drivers/gpu/drm/panfrost/panfrost_drv.c
+index eeda11303..467a318ef 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_drv.c
++++ b/drivers/gpu/drm/panfrost/panfrost_drv.c
+@@ -485,6 +485,18 @@ static int panfrost_ioctl_madvise(struct drm_device *dev, void *data,
+ 
+ 	mutex_lock(&pfdev->shrinker_lock);
+ 	mutex_lock(&bo->mappings.lock);
++
++	/*
++	 * Someone else may hold the dma-buf of a shared BO without having
++	 * opened it here yet, and still needs its content. DONTNEED is only a
++	 * hint, so keep the pages. The dma-buf stays set until the last handle
++	 * is closed. An export at the same time as this call is not caught.
++	 */
++	if (args->madv == PANFROST_MADV_DONTNEED && READ_ONCE(gem_obj->dma_buf)) {
++		args->retained = bo->base.madv >= 0;
++		goto out_unlock_mappings;
++	}
++
+ 	if (args->madv == PANFROST_MADV_DONTNEED) {
+ 		struct panfrost_gem_mapping *first;
+ 

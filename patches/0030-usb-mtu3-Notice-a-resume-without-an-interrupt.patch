@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] usb: mtu3: Notice a resume without an interrupt
+
+The gadget driver is told about a suspend when the bus is silent for 3 ms,
+and about a resume when the host signals one. If the bus is only silent
+because of a bad contact, the host goes on without signalling anything.
+The network gadget then waits for the resume forever and sends nothing,
+although the host still sees the device.
+
+Remember the suspend, and report a resume when transfers happen again.
+
+diff --git a/drivers/usb/mtu3/mtu3.h b/drivers/usb/mtu3/mtu3.h
+index ba5a63669..7dfa1e4de 100644
+--- a/drivers/usb/mtu3/mtu3.h
++++ b/drivers/usb/mtu3/mtu3.h
+@@ -319,6 +319,7 @@ static inline struct ssusb_mtk *dev_to_ssusb(struct device *dev)
+  * struct mtu3 - device driver instance data.
+  * @slot: MTU3_U2_IP_SLOT_DEFAULT for U2 IP only,
+  *		MTU3_U3_IP_SLOT_DEFAULT for U3 IP
++ * @suspended: the gadget driver was told that the bus is suspended
+  * @may_wakeup: means device's remote wakeup is enabled
+  * @is_self_powered: is reported in device status and the config descriptor
+  * @delayed_status: true when function drivers ask for delayed status
+@@ -358,6 +359,7 @@ struct mtu3 {
+ 
+ 	unsigned is_active:1;
+ 	unsigned may_wakeup:1;
++	unsigned suspended:1;
+ 	unsigned is_self_powered:1;
+ 	unsigned test_mode:1;
+ 	unsigned softconnect:1;
+diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
+index fc274646f..13dccdc17 100644
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -798,6 +798,14 @@ static irqreturn_t mtu3_irq(int irq, void *data)
+ 	level1 = mtu3_readl(mtu->mac_base, U3D_LV1ISR);
+ 	level1 &= mtu3_readl(mtu->mac_base, U3D_LV1IER);
+ 
++	/*
++	 * Transfers mean that the bus is in use again, even if the resume
++	 * interrupt never came. Those from before a suspend are not a problem,
++	 * they are handled together with it, when mtu->suspended isn't set yet.
++	 */
++	if (mtu->suspended && (level1 & (BMU_INTR | QMU_INTR)))
++		mtu3_gadget_resume(mtu);
++
+ 	if (level1 & EP_CTRL_INTR)
+ 		mtu3_link_isr(mtu);
+ 
+diff --git a/drivers/usb/mtu3/mtu3_gadget.c b/drivers/usb/mtu3/mtu3_gadget.c
+index f224f2ee3..cb3648ac8 100644
+--- a/drivers/usb/mtu3/mtu3_gadget.c
++++ b/drivers/usb/mtu3/mtu3_gadget.c
+@@ -639,6 +639,7 @@ static void mtu3_state_reset(struct mtu3 *mtu)
+ 	mtu->address = 0;
+ 	mtu->ep0_state = MU3D_EP0_STATE_SETUP;
+ 	mtu->may_wakeup = 0;
++	mtu->suspended = 0;
+ 	mtu->u1_enable = 0;
+ 	mtu->u2_enable = 0;
+ 	mtu->delayed_status = false;
+@@ -729,6 +730,7 @@ void mtu3_gadget_cleanup(struct mtu3 *mtu)
+ void mtu3_gadget_resume(struct mtu3 *mtu)
+ {
+ 	dev_dbg(mtu->dev, "gadget RESUME\n");
++	mtu->suspended = 0;
+ 	if (mtu->async_callbacks && mtu->gadget_driver && mtu->gadget_driver->resume) {
+ 		spin_unlock(&mtu->lock);
+ 		mtu->gadget_driver->resume(&mtu->g);
+@@ -740,6 +742,7 @@ void mtu3_gadget_resume(struct mtu3 *mtu)
+ void mtu3_gadget_suspend(struct mtu3 *mtu)
+ {
+ 	dev_dbg(mtu->dev, "gadget SUSPEND\n");
++	mtu->suspended = 1;
+ 	if (mtu->async_callbacks && mtu->gadget_driver && mtu->gadget_driver->suspend) {
+ 		spin_unlock(&mtu->lock);
+ 		mtu->gadget_driver->suspend(&mtu->g);

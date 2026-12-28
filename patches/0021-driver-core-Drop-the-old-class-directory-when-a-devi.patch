@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] driver core: Drop the old class directory when a device moves
+
+A class device below another device lives in a class directory, and
+device_add() keeps a reference to that directory until device_del().
+device_move() takes a reference to the new directory but never drops the
+one to the old directory. The old directory stays on the class's list,
+and it keeps its parent from being released.
+
+If the parent's memory is then used again for a new device, as happens
+with the gadget embedded in the mtu3 driver's devm memory, a new class
+device finds the stale directory by the parent's address, and adding it
+fails because the directory is gone from sysfs:
+
+  kobject: kobject_add_internal failed for usb0 (error: -2 parent: net)
+  udc 11201000.usb: failed to start g_ether: -2
+
+f_ecm moves its network device away from the gadget on every unbind
+since commit b2cc4fae67a5 ("usb: gadget: f_ecm: Fix net_device lifecycle
+with device_move"), so binding the USB controller again fails now and
+then.
+
+Clean up the old directory after the move, while the old parent is still
+referenced.
+
+Reproduced with a test in User Mode Linux that registers a parent and a
+class device, moves the class device to no parent, removes both and
+starts over with the same memory: the second round failed before this
+change, and the parent was never released.
+
+diff --git a/drivers/base/core.c b/drivers/base/core.c
+index cbe05197d..f161668c3 100644
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -4676,6 +4676,7 @@ int device_move(struct device *dev, struct device *new_parent,
+ 	int error;
+ 	struct device *old_parent;
+ 	struct kobject *new_parent_kobj;
++	struct kobject *old_glue_dir;
+ 
+ 	dev = get_device(dev);
+ 	if (!dev)
+@@ -4692,6 +4693,7 @@ int device_move(struct device *dev, struct device *new_parent,
+ 
+ 	pr_debug("device: '%s': %s: moving to '%s'\n", dev_name(dev),
+ 		 __func__, new_parent ? dev_name(new_parent) : "<NULL>");
++	old_glue_dir = get_glue_dir(dev);
+ 	error = kobject_move(&dev->kobj, new_parent_kobj);
+ 	if (error) {
+ 		cleanup_glue_dir(dev, new_parent_kobj);
+@@ -4745,6 +4747,8 @@ int device_move(struct device *dev, struct device *new_parent,
+ 		break;
+ 	}
+ 
++	/* Pairs with the reference device_add() or the last move took */
++	cleanup_glue_dir(dev, old_glue_dir);
+ 	put_device(old_parent);
+ out:
+ 	device_pm_unlock();
