@@ -5,7 +5,7 @@ Mainline Linux 7.4 with what the Cosmo Communicator (MediaTek MT6771, Helio P70)
 - `patches/`: one series on Linux v7.4, applied in order. Each patch names its author.
 - `modules/`: drivers built outside the kernel's tree: GPS (`gnss`), built-in modem (`modem`), video decoder (`vdec`), FM radio (`fm`).
 - `config`: the kernel's configuration.
-- `build`: fetches Linux, applies the patches and builds. Results in `out/`: `Image.gz`, `cosmo-full.dtb`, `modules.tar`, `config`, `System.map` and
+- `build`: fetches Linux (or unpacks `LINUX_TAR`, an archive of commit 87b69755cfd3), applies the patches and builds. Results in `out/`: `Image.gz`, `cosmo-full.dtb`, `modules.tar`, `config`, `System.map` and
   `Module.symvers`. The source and build directories are `work/linux-7.4` and `work/obj-7.4`.
 
 ## Start options

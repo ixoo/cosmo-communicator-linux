@@ -1,15 +1,20 @@
 #!/bin/bash
 # build: build Linux 7.4 for the Cosmo Communicator, on Linux. Results go to out/.
-# Fetches Linux itself from LINUX_URL. Needs git, a C compiler for arm64 (aarch64-linux-gnu-gcc on other machines), make, bc, bison,
+# Takes Linux from the archive LINUX_TAR, or fetches it from LINUX_URL. Needs git, a C compiler for arm64 (aarch64-linux-gnu-gcc on other machines), make, bc, bison,
 # flex, cpio, dtc, gettext, libelf, openssl, pahole, perl, python and xz. JOBS sets the number of jobs.
 set -euo pipefail
+[ -z "${LINUX_TAR:-}" ] || LINUX_TAR=$(realpath "$LINUX_TAR")
 cd "$(dirname "$0")"
 TAG=v7.4 COMMIT=87b69755cfd30f028f8f8822a7f1ea88036f7d88 URL=${LINUX_URL:-https://github.com/torvalds/linux.git}
 S=$PWD/work/linux-7.4 O=$PWD/work/obj-7.4 OUT=$PWD/out
 mkdir -p "$O" "$OUT"
-[ -d "$S" ] || git clone -q --depth 1 -b $TAG "$URL" "$S"
-git -C "$S" cat-file -e $COMMIT || { echo "$S does not have $COMMIT"; exit 1; }
-git -C "$S" reset -q --hard $COMMIT; git -C "$S" clean -qfdx
+if [ -n "${LINUX_TAR:-}" ]; then
+	rm -rf "$S"; mkdir "$S"; tar -xf "$LINUX_TAR" --strip-components=1 -C "$S"; git -C "$S" init -q
+else
+	[ -d "$S" ] || git clone -q --depth 1 -b $TAG "$URL" "$S"
+	git -C "$S" cat-file -e $COMMIT || { echo "$S does not have $COMMIT"; exit 1; }
+	git -C "$S" reset -q --hard $COMMIT; git -C "$S" clean -qfdx
+fi
 for p in patches/*.patch; do git -C "$S" apply --whitespace=nowarn "$PWD/$p"; done
 
 X=aarch64-linux-gnu-; [ "$(uname -m)" != aarch64 ] || X=

@@ -4,7 +4,7 @@ Date: Mon, 28 Dec 2026 12:00:00 +0000
 Subject: [PATCH] Cosmo: no factory test tool
 
 Wi-Fi: without MediaTek's factory test tool. Its files say that they are
-confidential, so merge-port leaves them out.
+confidential, so they are left out.
 
 diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/Kbuild b/drivers/misc/mediatek-connectivity/wlan/gen3/Kbuild
 index 8ce0ed60d..26b7682ab 100644
