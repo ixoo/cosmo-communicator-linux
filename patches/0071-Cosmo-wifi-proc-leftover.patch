@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julien Etienne <julien.etienne@gmail.com>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Cosmo: wifi proc leftover
+
+Wi-Fi driver: remove /proc/wlan when it is unloaded. It stayed behind, so
+loading the driver again gave a warning.
+
+diff --git a/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_proc.c b/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_proc.c
+index cb2709478..66330f944 100644
+--- a/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_proc.c
++++ b/drivers/misc/mediatek-connectivity/wlan/gen3/os/linux/gl_proc.c
+@@ -1144,6 +1144,7 @@ INT_32 procUninitProcFs(VOID)
+ 	remove_proc_entry(PROC_DBG_LEVEL_NAME, gprProcNetRoot);
+ 	remove_proc_entry(PROC_AUTO_PERF_CFG, gprProcNetRoot);
+ 	remove_proc_entry(PROC_DRV_STATUS, gprProcRoot);
++	remove_proc_entry(PROC_ROOT_NAME, NULL);
+ 	remove_proc_subtree(PROC_ROOT_NAME, init_net.proc_net);
+ 	return 0;
+ }

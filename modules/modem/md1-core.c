@@ -349,6 +349,7 @@ struct md1 {
 	size_t smem_size;
 	bool from_tags;		/* the bootloader's word, no guess */
 	phys_addr_t ccb_phys;	/* 0: not found */
+	void __iomem *ccb;
 	void __iomem *ring[RINGS];
 	unsigned int logged;
 	struct clk_bulk_data *clks;
@@ -495,7 +496,7 @@ static int md1_smem_from_reservations(struct md1 *md)
 	return md->smem_size ? 0 : -ENOENT;
 }
 
-/* The modem's log memory is only named to the modem, never touched here. */
+/* The modem's log memory: named to the modem, and emptied before a start. */
 static void md1_find_ccb(struct md1 *md)
 {
 	struct device_node *rmem = of_find_node_by_path("/reserved-memory");
@@ -665,6 +666,105 @@ static void __iomem *md1_ring(void __iomem *p, u32 rx, u32 tx)
 	writel(RING_FOOTER, p + len - 8);
 	writel(RING_FOOTER, p + len - 4);
 	return p + len;
+}
+
+static u32 md1_used_words(const void __iomem *p, u32 size)
+{
+	u32 i, used = 0;
+
+	for (i = 0; i < size; i += 8)
+		used += !!readq_relaxed(p + i);
+	return used;
+}
+
+/*
+ * The modem keeps buffers in its log memory and trusts what it finds there.
+ * The memory holds what an earlier system left or, after a time without
+ * power, anything. So empty it as Planet's kernel does. The page with the
+ * buffers' positions follows in md1_ccb_positions(). The counts tell whether
+ * anything was there.
+ */
+static void md1_ccb_init(struct md1 *md)
+{
+	u32 i;
+
+	if (!md->ccb)
+		return;
+	dev_info(md->dev, "log memory: %u of %u words in use, positions %u of %u; emptied\n",
+		 md1_used_words(md->ccb, CCB_DATA_SIZE), CCB_DATA_SIZE / 8,
+		 md1_used_words(md->smem + SMEM_CCB_CTRL, SMEM_CCB_CTRL_SIZE),
+		 SMEM_CCB_CTRL_SIZE / 8);
+	for (i = 0; i < CCB_SIZE; i += SZ_1M) {
+		memset_io(md->ccb + i, 0, SZ_1M);
+		cond_resched();
+	}
+}
+
+/*
+ * The buffers in the log memory, as Planet's kernel lays them out
+ * (ccb_configs). Each has a slot of 64 bytes on the page with the positions,
+ * half for each direction, from the modem first:
+ *   0 the modem's mark, 4 to 0x10 positions, 0x14 page size, 0x18 buffer
+ *   size, 0x1c our mark
+ */
+#define CCB_SLOT		64
+#define CCB_HALF		32
+#define CCB_PAGE_SIZE		0x14
+#define CCB_BUF_SIZE		0x18
+#define CCB_AP_MARK		0x1c
+#define CCB_MD_READY		0xddbbccaa
+#define CCB_AP_READY		0xeeff0011	/* set up, but nobody reads */
+
+struct md1_ccb {
+	u32 page[2], pages[2];	/* from the modem, to the modem */
+};
+
+#define CCB_UNUSED		{ { 128, 128 }, { 1, 1 } }
+
+static const struct md1_ccb md1_ccbs[] = {
+	{ { 1024, 1024 }, { 32, 32 } },
+	{ { 20 * 1024, 128 }, { 6, 1 } },
+	{ { 512, 1024 }, { 72, 32 } },
+	{ { 512, 128 }, { 64, 1 } },
+	{ { 512, 128 }, { 64, 1 } },
+	{ { 512, 128 }, { 256, 1 } },
+	CCB_UNUSED, CCB_UNUSED, CCB_UNUSED, CCB_UNUSED, CCB_UNUSED, CCB_UNUSED,
+	CCB_UNUSED, CCB_UNUSED, CCB_UNUSED, CCB_UNUSED, CCB_UNUSED,
+	{ { 128, 128 }, { 5, 1 } },
+	{ { 512, 1024 }, { 32, 16 } },
+	{ { 65 * 1024, 65 * 1024 }, { 8, 8 } },
+};
+
+/*
+ * On Android and Gemian Planet's program ccci_mdinit fills this page right
+ * after the kernel's answer to the modem (ccci_ccb_init_users). The modem
+ * learns the place of the page from that answer, so fill it just before.
+ */
+static void md1_ccb_positions(struct md1 *md)
+{
+	void __iomem *p = md->smem + SMEM_CCB_CTRL;
+	int i, d;
+
+	memset_io(p, 0, SMEM_CCB_CTRL_SIZE);
+	for (i = 0; i < ARRAY_SIZE(md1_ccbs); i++)
+		for (d = 0; d < 2; d++, p += CCB_HALF) {
+			writel(md1_ccbs[i].page[d], p + CCB_PAGE_SIZE);
+			writel(md1_ccbs[i].page[d] * md1_ccbs[i].pages[d],
+			       p + CCB_BUF_SIZE);
+			writel(CCB_AP_READY, p + CCB_AP_MARK);
+		}
+}
+
+/* How many buffers the modem has taken into use. */
+static unsigned int md1_ccb_taken(struct md1 *md)
+{
+	void __iomem *p = md->smem + SMEM_CCB_CTRL;
+	unsigned int i, n = 0;
+
+	for (i = 0; i < ARRAY_SIZE(md1_ccbs); i++, p += CCB_SLOT)
+		n += readl(p) == CCB_MD_READY &&
+		     readl(p + CCB_HALF) == CCB_MD_READY;
+	return n;
 }
 
 static void md1_smem_init(struct md1 *md)
@@ -992,6 +1092,7 @@ static int md1_answer(struct md1 *md)
 	writel(SMEM_DBM_GUARD, dbm + 4);
 	writel(SMEM_DBM_GUARD, dbm + SMEM_DBM_SIZE - 8);
 	writel(SMEM_DBM_GUARD, dbm + SMEM_DBM_SIZE - 4);
+	md1_ccb_positions(md);
 
 	for (i = 0; i < sizeof(hs) / 4; i++)
 		writel(le32_to_cpu(w[i]),
@@ -1782,6 +1883,8 @@ static int md1_listen(struct md1 *md, unsigned int ms, bool serve)
 			WRITE_ONCE(md->hs2, true);
 			dev_info(md->dev, "handshake 2 after %lld ms and %u messages\n",
 				 ktime_ms_delta(ktime_get(), t0), packets);
+			dev_info(md->dev, "log buffers: %u of %zu taken by the modem\n",
+				 md1_ccb_taken(md), ARRAY_SIZE(md1_ccbs));
 			if (serve)
 				md1_speech_start(&md->speech);
 			if (md->use_port)
@@ -1789,8 +1892,9 @@ static int md1_listen(struct md1 *md, unsigned int ms, bool serve)
 		}
 		if (ch & CH_EXCEPTION)
 			return dev_err_probe(md->dev, -EIO,
-					     "it stopped after %u messages\n",
-					     packets);
+					     "it stopped after %u messages, %u of %zu log buffers taken\n",
+					     packets, md1_ccb_taken(md),
+					     ARRAY_SIZE(md1_ccbs));
 		if (md->wdt)
 			return -ESHUTDOWN;
 		md1_pause(md, pause);
@@ -1811,6 +1915,7 @@ static int md1_boot(struct md1 *md, u32 step, u32 seconds)
 	u32 val;
 	int ret;
 
+	md1_ccb_init(md);
 	md1_smem_init(md);
 	writel(1, md->ap_ccif + CCIF_CON);
 
@@ -2303,6 +2408,11 @@ static int md1_probe(struct platform_device *pdev)
 	md->smem = devm_ioremap_wc(dev, md->smem_phys, SMEM_MIN_SIZE);
 	if (!md->smem)
 		return -ENOMEM;
+	if (md->ccb_phys) {
+		md->ccb = devm_ioremap_wc(dev, md->ccb_phys, CCB_SIZE);
+		if (!md->ccb)
+			return -ENOMEM;
+	}
 
 	md->speech.dev = dev;
 	md->speech.mem = md->smem + SMEM_AUDIO;
