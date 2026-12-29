@@ -1,6 +1,7 @@
 # Linux 7.4 for the Planet Computers Cosmo Communicator
 
-Mainline Linux 7.4 with what the Cosmo Communicator (MediaTek MT6771, Helio P70) needs on top.
+Mainline Linux 7.4 with what the Cosmo Communicator (MediaTek MT6771, Helio P70) needs on top. It is the kernel of the Cosmo's Arch Linux in [gemini-pda-arch](https://github.com/ixoo/gemini-pda-arch) since v2.6.0. **To
+use it, install that;** [what works and what doesn't](https://github.com/ixoo/gemini-pda-arch#on-the-cosmo) is there too.
 
 - `patches/`: one series on Linux v7.4, applied in order. Each patch names its author.
 - `modules/`: drivers built outside the kernel's tree: GPS (`gnss`), built-in modem (`modem`), video decoder (`vdec`), FM radio (`fm`).
